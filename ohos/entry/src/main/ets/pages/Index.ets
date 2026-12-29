@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { controller, host } from 'libentry.so'
+import { HostPanel } from '../host/HostPanel'
+import { ControllerPanel } from '../controller/ControllerPanel'
+import { AddressBookPanel } from '../shared/AddressBookPanel'
+import { OpenRequest, DeskPage } from '../shared/DeskStore'
+import { BODY, INK, LINE, PAPER, SOFT, TEAL, WASH, iconTint } from '../shared/Colors'
+import { ChoiceBar, TextAction } from '../shared/UiParts'
+
+@Entry
+@Component
+struct Index {
+  @State private page: DeskPage = DeskPage.Control
+  @State private active: boolean = false
+  @State private compact: boolean = false
+  @State private narrow: boolean = false
+  @State private short: boolean = false
+  @State private tiny: boolean = false
+  @State private localIp: string = ''
+  private previous: DeskPage = DeskPage.Control
+  private request: OpenRequest = new OpenRequest()
+
+  aboutToAppear(): void {
+    this.refreshAddress()
+  }
+
+  private refreshAddress(): void {
+    this.localIp = host.addresses()[0] || ''
+  }
+
+  private open(target: DeskPage, request: OpenRequest = new OpenRequest()): void {
+    if (target === this.page || this.active) { return }
+    // Never unmount an active role, even between native startup and the next UI refresh.
+    if (host.status().phase !== 0 || controller.status().phase !== 0) { return }
+    if (target === DeskPage.Book) { this.previous = this.page }
+    if (target === DeskPage.Control) { this.refreshAddress() }
+    this.request = request
+    this.page = target
+  }
+
+  onBackPress(): boolean {
+    if (this.active || this.page === DeskPage.Control) { return false }
+    this.open(this.page === DeskPage.Book ? this.previous : DeskPage.Control)
+    return true
+  }
+
+  private section(): DeskPage {
+    if (this.page === DeskPage.Share) { return DeskPage.Control }
+    if (this.page === DeskPage.Access) { return DeskPage.Standby }
+    return this.page
+  }
+
+  @Builder
+  Brand() {
+    Row({ space: 10 }) {
+      Image($r('app.media.app_icon')).height(34).width(34)
+      Text('HMDesk').fontWeight(FontWeight.Bold).fontSize(21).fontColor(INK)
+    }.height(48).padding({ left: 10, right: 10 })
+  }
+
+  @Builder
+  TabItem(target: DeskPage, label: string, icon: Resource) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: this.compact ? 6 : 12 }) {
+        if (!this.narrow) {
+          Image(icon).width(20).height(20).colorFilter(iconTint(this.section() === target ? TEAL : BODY))
+        }
+        Text(label).fontSize(this.compact ? 14 : 16)
+          .fontWeight(this.section() === target ? FontWeight.Bold : FontWeight.Regular)
+          .fontColor(this.section() === target ? TEAL : BODY)
+      }.width('100%').justifyContent(this.compact ? FlexAlign.Center : FlexAlign.Start)
+        .padding({ left: this.compact ? 0 : 16 })
+    }.height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(10)
+      .backgroundColor(this.section() === target ? SOFT : Color.Transparent)
+      .accessibilityText(label + (this.section() === target ? '，已选中' : ''))
+      .onClick(() => { this.open(target) })
+  }
+
+  @Builder
+  Tabs() {
+    this.TabItem(DeskPage.Control, '远程协助', $r('app.media.ic_nav_control'))
+    this.TabItem(DeskPage.Standby, '无人值守', $r('app.media.ic_unattended'))
+    this.TabItem(DeskPage.Book, '地址簿', $r('app.media.ic_nav_book'))
+  }
+
+  @Builder
+  Sidebar() {
+    Column({ space: 6 }) {
+      this.Brand()
+      Column({ space: 6 }) {
+        this.Tabs()
+      }.width('100%').margin({ top: 24 })
+    }.width(188).height('100%').padding({ top: 22, left: 14, right: 14 })
+      .alignItems(HorizontalAlign.Start).backgroundColor(WASH)
+      .border({ width: { right: 1 }, color: LINE })
+  }
+
+  @Builder
+  Topbar() {
+    Row() {
+      this.Tabs()
+    }.width('100%').padding({ left: 10, right: 10, top: 5, bottom: 5 })
+      .justifyContent(FlexAlign.SpaceBetween).backgroundColor(WASH)
+      .border({ width: { bottom: 1 }, color: LINE })
+  }
+
+  @Builder
+  ShareButton() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 7 }) {
+        Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(TEAL))
+        Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
+      }
+    }.height(38).borderRadius(9).backgroundColor(PAPER)
+      .margin({ top: this.short || this.narrow ? 0 : 12 })
+      .padding({ left: 14, right: 14 }).accessibilityText('共享本机')
+      .onClick(() => { this.open(DeskPage.Share) })
+  }
+
+  @Builder
+  LocalDevice() {
+    Row({ space: 12 }) {
+      Column({ space: this.short ? 0 : 4 }) {
+        Row({ space: 5 }) {
+          Text('本机 IP').fontSize(14).fontColor(BODY)
+          Button({ type: ButtonType.Normal }) {
+            Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(BODY))
+          }.width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
+            .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
+        }
+        Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
+          .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.short || this.narrow ? 21 : 30) : 18)
+        if (!this.short && !this.narrow) { this.ShareButton() }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      if (this.short || this.narrow) { this.ShareButton() }
+      if (!this.narrow && !this.tiny) {
+        Image($r('app.media.local_devices')).width(this.short ? '32%' : '44%')
+          .height(this.short ? 76 : 152).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      }
+    }.width('100%').padding({ left: this.short || this.narrow ? 16 : 30, right: this.short || this.narrow ? 14 : 26,
+      top: this.short ? 8 : 16, bottom: this.short ? 8 : 16 })
+      .borderRadius(this.short ? 12 : 18).linearGradient({ angle: 110, colors: [['#EFFAF7', 0], ['#D8F4EC', 1]] })
+  }
+
+  @Builder
+  Subnavigation() {
+    if (this.page === DeskPage.Share) {
+      Row() {
+        TextAction({ label: '‹  返回远程协助', color: BODY, onPress: () => { this.open(DeskPage.Control) } })
+      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, top: this.short ? 3 : 14 })
+    } else if (this.section() === DeskPage.Standby) {
+      Column() {
+        ChoiceBar({ labels: ['本机值守', '连接值守设备'], selected: this.page === DeskPage.Standby ? 0 : 1,
+          onSelect: (index: number) => { this.open(index === 0 ? DeskPage.Standby : DeskPage.Access) } })
+      }.width('100%').constraintSize({ maxWidth: 390 }).padding({ left: 18, right: 18, top: this.short ? 8 : 20 })
+    }
+  }
+
+  build() {
+    Row() {
+      if (!this.active && !this.compact) { this.Sidebar() }
+      Column() {
+        if (!this.active) {
+          if (this.compact && this.page !== DeskPage.Share) { this.Topbar() }
+          this.Subnavigation()
+        }
+        // Keep the role component mounted while the navigation is hidden.
+        Column() {
+          if (this.page === DeskPage.Control) {
+            ControllerPanel({ request: this.request, onSession: (value: boolean) => { this.active = value } }) {
+              this.LocalDevice()
+            }
+          } else if (this.page === DeskPage.Share) {
+            HostPanel({ request: this.request, onSession: (value: boolean) => { this.active = value } })
+          } else if (this.page === DeskPage.Standby) {
+            HostPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
+          } else if (this.page === DeskPage.Access) {
+            ControllerPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
+          } else {
+            AddressBookPanel({ onOpen: (page: DeskPage, request: OpenRequest) => { this.open(page, request) } })
+          }
+        }.width('100%').layoutWeight(1)
+      }.height('100%').layoutWeight(1)
+    }.width('100%').height('100%').backgroundColor(PAPER)
+      .onAreaChange((_old: Area, area: Area) => {
+        this.compact = Number(area.width) < 780
+        this.narrow = Number(area.width) < 560
+        this.short = Number(area.height) < (this.compact ? 560 : 510)
+        this.tiny = Number(area.height) < 360
+      })
+  }
+}

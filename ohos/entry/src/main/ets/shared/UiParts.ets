@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { BODY, INK, MUTED, PAPER, RED, SOFT, TEAL, WASH, iconTint } from './Colors'
+
+@Component
+export struct PanelHeading {
+  @Prop text: string = ''
+
+  build() {
+    Text(this.text).fontSize(21).fontWeight(FontWeight.Bold).fontColor(INK)
+  }
+}
+
+@Component
+export struct PanelNote {
+  @Prop text: string = ''
+
+  build() {
+    Text(this.text).fontSize(14).fontColor(MUTED).lineHeight(21).width('100%')
+  }
+}
+
+@Component
+export struct DetailRow {
+  @Prop label: string = ''
+  @Prop value: string = ''
+  @Prop compact: boolean = false
+
+  build() {
+    Row({ space: 12 }) {
+      Text(this.label).fontSize(this.compact ? 13 : 14).fontColor(MUTED)
+      Text(this.value).fontSize(this.compact ? 13 : 14).fontWeight(FontWeight.Medium)
+        .fontColor(INK).layoutWeight(1).textAlign(TextAlign.End)
+    }.width('100%').constraintSize({ minHeight: this.compact ? 22 : 24 })
+  }
+}
+
+@Component
+export struct ChoiceBar {
+  @Prop labels: string[] = []
+  @Prop selected: number = 0
+  onSelect: (index: number) => void = (_index: number) => {}
+
+  build() {
+    Row({ space: 4 }) {
+      ForEach(this.labels, (name: string, index: number) => {
+        Button(name, { type: ButtonType.Normal })
+          .layoutWeight(1).fontSize(14).padding({ left: 3, right: 3 }).height(36).borderRadius(8)
+          .backgroundColor(this.selected === index ? PAPER : Color.Transparent)
+          .fontColor(this.selected === index ? TEAL : BODY)
+          .fontWeight(this.selected === index ? FontWeight.Bold : FontWeight.Normal)
+          .accessibilityText(name + (this.selected === index ? '，已选中' : ''))
+          .onClick(() => { if (this.selected !== index) { this.onSelect(index) } })
+      }, (name: string, index: number) => index.toString() + ':' + name)
+    }.padding(4).borderRadius(11).backgroundColor(WASH).width('100%')
+  }
+}
+
+@Component
+export struct DeskField {
+  @Prop value: string = ''
+  @Prop hint: string = ''
+  @Prop label: string = ''
+  @Prop limit: number = 128
+  @Prop dense: boolean = false
+  @Prop kind: InputType = InputType.Normal
+  @State private focused: boolean = false
+  onEdit: (value: string) => void = (_value: string) => {}
+  onDone: () => void = () => {}
+
+  build() {
+    Column({ space: 8 }) {
+      if (this.label && !this.dense) {
+        Text(this.label).fontSize(14).fontColor(BODY).fontWeight(FontWeight.Medium)
+      }
+      TextInput({ text: this.value, placeholder: this.hint })
+        .type(this.kind).enableAutoFill(false).maxLength(this.limit).height(this.dense ? 42 : 48).width('100%')
+        .fontSize(this.dense ? 14 : 16).fontColor(INK).placeholderColor('#788A93').backgroundColor(PAPER)
+        .border({ color: this.focused ? TEAL : '#D1DCE0', width: 1, radius: 10 })
+        .padding({ left: 14, right: 12 })
+        .caretColor(TEAL).accessibilityText(this.label || this.hint)
+        .onFocus(() => { this.focused = true })
+        .onBlur(() => { this.focused = false })
+        .onChange((value: string) => { this.onEdit(value) })
+        .onSubmit(() => { this.onDone() })
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+}
+
+@Component
+export struct TextAction {
+  @Prop label: string = ''
+  @Prop color: string = TEAL
+  @Prop selected: boolean = false
+  icon?: Resource = undefined
+  onPress: () => void = () => {}
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 5 }) {
+        if (this.icon !== undefined) {
+          Image(this.icon).width(16).height(16).colorFilter(iconTint(this.color))
+        }
+        Text(this.label).fontSize(14).fontColor(this.color).fontWeight(FontWeight.Medium)
+      }
+    }.height(36).padding({ left: 6, right: 6 }).borderRadius(8)
+      .backgroundColor(this.selected ? SOFT : Color.Transparent).accessibilityText(this.label)
+      .onClick(() => { this.onPress() })
+  }
+}
+
+@Component
+export struct MainAction {
+  @Prop label: string = ''
+  @Prop ready: boolean = true
+  @Prop dense: boolean = false
+  onPress: () => void = () => {}
+
+  build() {
+    Button(this.label, { type: ButtonType.Normal }).width('100%').height(this.dense ? 40 : 46)
+      .fontSize(16).fontWeight(FontWeight.Medium).fontColor(PAPER).backgroundColor(TEAL)
+      .borderRadius(10).enabled(this.ready).onClick(() => { this.onPress() })
+  }
+}
+
+@Component
+export struct Notice {
+  @Prop text: string = ''
+  @Prop error: boolean = false
+
+  build() {
+    Text(this.text).fontSize(14).lineHeight(20).fontColor(this.error ? RED : TEAL)
+      .width('100%').padding({ left: 14, right: 14, top: 9, bottom: 9 }).borderRadius(9)
+      .backgroundColor(this.error ? '#FFF0F1' : SOFT)
+  }
+}
+
+@Component
+export struct LanConfirmation {
+  @Link accepted: boolean
+
+  build() {
+    Row({ space: 8 }) {
+      Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.accepted).selectedColor(TEAL).width(19).height(19)
+        .accessibilityText('确认仅在可信局域网内使用')
+        .onChange((checked: boolean) => { this.accepted = checked })
+      Text('屏幕和键鼠数据未加密。我确认仅在可信局域网内使用。')
+        .fontSize(14).fontColor('#82460F').lineHeight(21).layoutWeight(1)
+        .onClick(() => { this.accepted = !this.accepted })
+    }.width('100%').padding(10).backgroundColor('#FFF6E8').borderRadius(10)
+  }
+}

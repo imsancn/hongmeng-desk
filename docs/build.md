@@ -1,0 +1,59 @@
+# 从源码构建 HMDesk
+
+## 本机快速构建
+
+在 Windows PowerShell 7.2 以上版本中，从仓库根目录运行。当前电脑的工具链位于旧实验目录下的 `.local`，新工程不依赖旧工程的页面、Rust 源码或已编译应用。
+
+```powershell
+Set-Location -LiteralPath E:\github\hongmeng-desk
+$env:HMDESK_TOOL_HOME = 'E:\github\hmdesk\.local'
+$env:JAVA_HOME = 'E:\app\Android\Android Studio\jbr'
+.\tools\Build-App.ps1
+```
+
+`Build-App.ps1` 构建统一的 HMDesk 1.0.2 单包（`org.hmdesk.host`，`versionCode` 10002，API 23，`x86_64`）：
+
+- 使用 Cargo 离线编译 Rust 静态库（`--no-default-features --features host,controller`）。
+- 使用 API 23 Clang 编译 `entry.cpp`、`host/host_napi.cpp`、`controller/controller_napi.cpp` 并链接单个 `libentry.so` 与统一的 `libvpx.a`（含 VP8 编码与解码）。
+- 在隔离目录 `.build\stage\app-<随机标识>` 中准备新的 Hvigor 工程并执行 ArkTS 编译与 SDK 打包，产物写入 `.build\artifacts\HMDesk-1.0.2-api23-x86_64-unsigned.hap`。
+- 调用 `Confirm-AppPackage` 校验：单个 `EntryAbility`、单个 `libs/x86_64/libentry.so`、仅声明 `ohos.permission.INTERNET`，并确认 `ets/modules.abc` 中包含 `ControllerPanel`、`HostPanel`、`AddressBookPanel`、`Unattended`。
+- 将版本、产物摘要与全部构建输入文件的 SHA-256 写入 `.build\app.json`（`format: 2`）。若构建期间源文件发生变化，脚本会列出文件并中止。此脚本不会运行测试、签名、安装或提交。
+
+可用 `-BuildRoot` 指定独立的输出根目录，签名时使用同一目录。`out\` 是当前本地交付副本目录，Git 会忽略它。重新构建不会覆盖此处保留的交付副本。旧版 1.0.1 双包源码和历史产物归档在本地 `.build\archive\split-1.0.1\` 中（Git 忽略）。
+
+## 调试签名
+
+仅在本地开发环境中执行。指定一个已有、只绑定该授权设备的调试 profile JSON 文件。脚本只复制其单个 UDID 字段，使用 `host-signing\` 中的开发证书（`org.hmdesk.host`，`CN=HMDesk Host Debug`），并以 OpenHarmony SDK 示例 CA 签署 normal APL 调试包。不会连接 HDC，不会读设备或安装软件。
+
+```powershell
+$profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
+.\tools\Sign-App.ps1 -DeviceProfile $profilePath
+```
+
+- 签名包位于 `.build\artifacts\HMDesk-1.0.2-api23-x86_64-debug.hap`。签名流程校验包名、版本、API、权限声明和源码清单，并核对嵌入的 profile 与本次签名使用的文件一致。
+- 复用 `host-signing\` 证书可使已安装 `org.hmdesk.host` 1.0.0/1.0.1 的测试机直接覆盖升级，保留设备身份文件 `host-v1.identity` 与 Preferences `host-addresses-v1`。双机联调时，请分别使用各自目标机的授权 profile 生成对应调试包。
+- profile 从签名时起有效 7 天。SDK 示例密钥口令是公开信息，只能用于本地调试。调试 HAP 内含设备绑定信息，不要上传到公开仓库。上架或向其他设备分发须另走正式签名流程。
+- 避免把密钥、签名材料、设备配置或签名日志提交到 Git。
+- 当前清单只有 `ohos.permission.INTERNET`。API 23 的本机 Hvigor 校验器拒绝 `pc` 作为 `deviceTypes`，因此沿用原型的 `default` 和 `2in1`。实际能否在设备类型为 `pc` 的 KaihongOS 物理机安装须独立确认。
+
+## 工具链布局
+
+`-ToolHome` 优先于环境变量 `HMDESK_TOOL_HOME`，两者均未设置时使用本仓库的 `.local`。`-Jdk` 优先于 `JAVA_HOME`。本机采用 Node.js 24.22.3、JBR 25、Rust 1.101.0 和 Native SDK 6.1.0.31。建议工具链使用不含空格的目录。
+
+| 工具根目录内的路径 | 构建所需内容 |
+| --- | --- |
+| `sdk\23\` | OpenHarmony API 23 的 ets、js、native、toolchains，含 SDK 的 packer 和签名工具 |
+| `rust\` | Windows GNU 工具链、Cargo、主机标准库、`x86_64-unknown-linux-ohos` 标准库 |
+| `cargo\` | 与 [Cargo.lock](../core/Cargo.lock) 对应的 Cargo 缓存。首次联网准备可在设置 `CARGO_HOME` 后执行 `cargo fetch --locked --manifest-path core/Cargo.toml` |
+| `msys\ucrt64\bin` | GNU binutils 和运行库。旧环境另在 `qemu` 中放有配套 DLL，构建不启动虚拟机 |
+| `oh-build\node_modules\@ohos\` | `hvigor` 和 `hvigor-ohos-plugin` 均为 `6.23.7`，从 OpenHarmony 软件源安装。系统 PATH 中须有 `node.exe` |
+| `vpx-ohos-dec\include\vpx`、`vpx-ohos-dec\lib\libvpx.a` | 统一的 libvpx 1.16.0 静态库和头文件（含 VP8 编码器与解码器；保留历史目录名），由 `bash tools/build-vpx.sh` 构建 |
+
+本地已有交叉编译的 libvpx 时无须重复构建。准备新工具链时，把 libvpx 1.16.0 源码放在 `source/libvpx-1.16.0`、MSYS make 放在 `msys/usr/bin/make.exe`，在配置相同 `HMDESK_TOOL_HOME` 的 Git Bash 下运行 `bash tools/build-vpx.sh`。脚本同时编译 VP8 编码器与解码器，禁用示例、单元测试和 VP9。`tools/build-vpx-dec.sh` 已改为转发至 `tools/build-vpx.sh`。
+
+## 常见构建问题
+
+- Cargo 离线缺包时检查 `CARGO_HOME` 和锁文件对应版本。代码生成走 Rust protobuf-codegen，无须安装 protoc。
+- 若原生链接缺少 `.so` 或头文件，先确认 Native SDK 的 API 版本与架构。ArkTS 工程单独打开时不会自动构建 Rust 或链接 libvpx，请使用仓库构建脚本。
+- Hvigor 报错请检查 `hv-compile.log`，打包报错请检查 `pack-hap.log`。JDK 25 运行 SDK 打包工具时可能显示 `sun.misc.Unsafe` 弃用警告。
+- 调试签名失败时检查单设备 profile 的类型和本机 SDK 的示例证书。签名日志可能包含设备信息，仅保留在本机。

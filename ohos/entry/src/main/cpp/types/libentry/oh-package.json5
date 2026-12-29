@@ -1,0 +1,5 @@
+{
+  "name": "libentry.so",
+  "version": "1.0.2",
+  "types": "./index.d.ts"
+}

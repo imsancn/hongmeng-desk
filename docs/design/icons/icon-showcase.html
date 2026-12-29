@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>HMDesk 鸿蒙风格图标套件预览</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: #F3F6F9;
+    font-family: "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    color: #102C40;
+  }
+  .page { width: 1320px; margin: 0 auto; padding: 36px 40px 44px; }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    background: #FFFFFF; border-radius: 20px; padding: 22px 28px;
+    box-shadow: 0 2px 12px rgba(16, 44, 64, 0.05); margin-bottom: 24px;
+  }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 52px; height: 52px; }
+  .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: 0.2px; }
+  .brand p { margin: 4px 0 0; font-size: 13px; color: #536D7E; }
+  .palette { display: flex; gap: 10px; align-items: center; }
+  .swatch { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #536D7E; background: #F3F6F9; padding: 5px 10px; border-radius: 999px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+
+  .section {
+    background: #FFFFFF; border-radius: 20px; padding: 24px 28px;
+    box-shadow: 0 2px 12px rgba(16, 44, 64, 0.05); margin-bottom: 24px;
+  }
+  .section h2 { margin: 0 0 18px; font-size: 16px; font-weight: 700; color: #102C40; display: flex; align-items: center; gap: 8px; }
+  .section h2 span { font-size: 12px; font-weight: 400; color: #536D7E; }
+
+  .layer-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+  .layer-card { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .stage {
+    width: 220px; height: 220px; border-radius: 18px;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid #E5EDF1; overflow: hidden;
+  }
+  .checker {
+    background-image:
+      linear-gradient(45deg, #E2E9EE 25%, transparent 25%),
+      linear-gradient(-45deg, #E2E9EE 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, #E2E9EE 75%),
+      linear-gradient(-45deg, transparent 75%, #E2E9EE 75%);
+    background-size: 20px 20px;
+    background-position: 0 0, 0 10px, 10px -10px, -10px 0px;
+    background-color: #FFFFFF;
+  }
+  .launch-bg { background: #F3F6F9; }
+  .stage img { width: 176px; height: 176px; object-fit: contain; display: block; }
+  .stage.full img { width: 184px; height: 184px; }
+  .layer-card .label { font-size: 13px; font-weight: 600; color: #102C40; }
+  .layer-card .meta { font-size: 12px; color: #536D7E; }
+
+  .desktop-row { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .desktop {
+    border-radius: 16px; padding: 24px 28px;
+    display: flex; align-items: flex-end; justify-content: space-around;
+  }
+  .desktop.light { background: linear-gradient(180deg, #F6F9FC 0%, #E7EEF4 100%); border: 1px solid #E5EDF1; }
+  .desktop.dark { background: linear-gradient(180deg, #163A54 0%, #0C2233 100%); }
+  .desktop .sz { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .desktop .sz span { font-size: 12px; }
+  .desktop.light .sz span { color: #536D7E; }
+  .desktop.dark .sz span { color: #B7D3E1; }
+
+  .sym-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+  .sym-card {
+    background: #F7FAFC; border: 1px solid #E5EDF1; border-radius: 14px;
+    padding: 14px 12px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .sym-row { display: flex; align-items: center; gap: 14px; }
+  .sym-box { display: inline-flex; align-items: center; justify-content: center; }
+  .sym-box.ink svg { width: 24px; height: 24px; }
+  .sym-box.teal { width: 32px; height: 32px; border-radius: 9px; background: #E1F5EE; }
+  .sym-box.teal svg { width: 18px; height: 18px; }
+  .sym-box.pill { width: 32px; height: 32px; border-radius: 9px; background: #006F62; }
+  .sym-box.pill svg { width: 18px; height: 18px; }
+  .sym-title { font-size: 13px; font-weight: 600; color: #102C40; }
+  .sym-name { font-size: 11px; color: #536D7E; font-family: Consolas, monospace; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <div class="brand">
+      <img src="../../../ohos/AppScope/resources/base/media/app_icon.png" alt="HMDesk">
+      <div>
+        <h1>HMDesk 鸿蒙官方风格图标套件</h1>
+        <p>双屏互联 + 光感指针 · 分层图标（1024×1024）· 16 枚应用内线性符号（24×24）</p>
+      </div>
+    </div>
+    <div class="palette">
+      <div class="swatch"><span class="dot" style="background:#1ED4C3"></span>#1ED4C3</div>
+      <div class="swatch"><span class="dot" style="background:#14C4B4"></span>#14C4B4</div>
+      <div class="swatch"><span class="dot" style="background:#006F62"></span>#006F62</div>
+      <div class="swatch"><span class="dot" style="background:#102C40"></span>#102C40</div>
+    </div>
+  </header>
+
+  <div class="section">
+    <h2>分层图标与启动页资产 <span>API 23 / layered_image.json</span></h2>
+    <div class="layer-grid">
+      <div class="layer-card">
+        <div class="stage full"><img src="../../../ohos/AppScope/resources/base/media/background.png" alt="background"></div>
+        <div class="label">background.png</div>
+        <div class="meta">1024×1024 · 全不透明 · 垂直顶光</div>
+      </div>
+      <div class="layer-card">
+        <div class="stage checker"><img src="../../../ohos/AppScope/resources/base/media/foreground.png" alt="foreground"></div>
+        <div class="label">foreground.png</div>
+        <div class="meta">1024×1024 · 透明底 · 704 安全区</div>
+      </div>
+      <div class="layer-card">
+        <div class="stage checker"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" alt="app_icon"></div>
+        <div class="label">app_icon.png（合成预览）</div>
+        <div class="meta">512×512 · 连续曲率超椭圆</div>
+      </div>
+      <div class="layer-card">
+        <div class="stage launch-bg"><img src="../../../ohos/entry/src/main/resources/base/media/start_icon.png" alt="start_icon"></div>
+        <div class="label">start_icon.png（启动页）</div>
+        <div class="meta">256×256 · #F3F6F9 浅底</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>多尺寸桌面实景对比 <span>浅色桌面 #F3F6F9 / 深色桌面 #102C40</span></h2>
+    <div class="desktop-row">
+      <div class="desktop light">
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="128" height="128"><span>128 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="64" height="64"><span>64 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="48" height="48"><span>48 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="38" height="38"><span>38 px</span></div>
+      </div>
+      <div class="desktop dark">
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="128" height="128"><span>128 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="64" height="64"><span>64 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="48" height="48"><span>48 px</span></div>
+        <div class="sz"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" width="38" height="38"><span>38 px</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="section">
+    <h2>应用内导航与功能图标 <span>16 枚 · HarmonyOS Symbol 线性风格 · 24px #102C40 / 18px 青绿底 / 18px 深青反白</span></h2>
+    <div class="sym-grid">
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M20.5 11.2V7.2C20.5 5.43 19.07 4 17.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H11" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.5 20.5H11.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M13.5 12.2L21 15.1L17.4 16.6L15.9 20.2L13.5 12.2Z" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M20.5 11.2V7.2C20.5 5.43 19.07 4 17.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H11" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.5 20.5H11.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M13.5 12.2L21 15.1L17.4 16.6L15.9 20.2L13.5 12.2Z" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M20.5 11.2V7.2C20.5 5.43 19.07 4 17.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H11" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.5 20.5H11.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M13.5 12.2L21 15.1L17.4 16.6L15.9 20.2L13.5 12.2Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">控制远端</div>
+      <div class="sym-name">ic_nav_control</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M18.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H8" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M16 17.5H18.3C20.07 17.5 21.5 16.07 21.5 14.3V7.2C21.5 5.43 20.07 4 18.3 4" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 20V11" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M8.8 13.7L12 10.5L15.2 13.7" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M18.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H8" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M16 17.5H18.3C20.07 17.5 21.5 16.07 21.5 14.3V7.2C21.5 5.43 20.07 4 18.3 4" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 20V11" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M8.8 13.7L12 10.5L15.2 13.7" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M18.3 4H5.7C3.93 4 2.5 5.43 2.5 7.2V14.3C2.5 16.07 3.93 17.5 5.7 17.5H8" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M16 17.5H18.3C20.07 17.5 21.5 16.07 21.5 14.3V7.2C21.5 5.43 20.07 4 18.3 4" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 20V11" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M8.8 13.7L12 10.5L15.2 13.7" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">共享本机</div>
+      <div class="sym-name">ic_nav_share</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="4.5" y="3" width="15.5" height="18" rx="3" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M3 8H5.5M3 12H5.5M3 16H5.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="13" cy="9.8" r="2.2" stroke="#102C40" stroke-width="1.75"/>
+  <path d="M9.4 16C10.1 14.3 11.4 13.5 13 13.5C14.6 13.5 15.9 14.3 16.6 16" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="4.5" y="3" width="15.5" height="18" rx="3" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M3 8H5.5M3 12H5.5M3 16H5.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="13" cy="9.8" r="2.2" stroke="#006F62" stroke-width="1.75"/>
+  <path d="M9.4 16C10.1 14.3 11.4 13.5 13 13.5C14.6 13.5 15.9 14.3 16.6 16" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="4.5" y="3" width="15.5" height="18" rx="3" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M3 8H5.5M3 12H5.5M3 16H5.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="13" cy="9.8" r="2.2" stroke="#FFFFFF" stroke-width="1.75"/>
+  <path d="M9.4 16C10.1 14.3 11.4 13.5 13 13.5C14.6 13.5 15.9 14.3 16.6 16" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">地址簿</div>
+      <div class="sym-name">ic_nav_book</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="8.8" y="11" width="6.4" height="4.8" rx="1.4" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M10.1 11V9.4C10.1 8.35 10.95 7.5 12 7.5C13.05 7.5 13.9 8.35 13.9 9.4V11" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="8.8" y="11" width="6.4" height="4.8" rx="1.4" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M10.1 11V9.4C10.1 8.35 10.95 7.5 12 7.5C13.05 7.5 13.9 8.35 13.9 9.4V11" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="8.8" y="11" width="6.4" height="4.8" rx="1.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M10.1 11V9.4C10.1 8.35 10.95 7.5 12 7.5C13.05 7.5 13.9 8.35 13.9 9.4V11" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">端到端加密</div>
+      <div class="sym-name">ic_shield_lock</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M10.22 4.35L2.95 17.2C2.2 18.53 3.16 20.15 4.73 20.15H19.27C20.84 20.15 21.8 18.53 21.05 17.2L13.78 4.35C12.99 2.95 11.01 2.95 10.22 4.35Z" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 9.2V13.4" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="12" cy="16.6" r="1.05" fill="#102C40"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M10.22 4.35L2.95 17.2C2.2 18.53 3.16 20.15 4.73 20.15H19.27C20.84 20.15 21.8 18.53 21.05 17.2L13.78 4.35C12.99 2.95 11.01 2.95 10.22 4.35Z" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 9.2V13.4" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="12" cy="16.6" r="1.05" fill="#006F62"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M10.22 4.35L2.95 17.2C2.2 18.53 3.16 20.15 4.73 20.15H19.27C20.84 20.15 21.8 18.53 21.05 17.2L13.78 4.35C12.99 2.95 11.01 2.95 10.22 4.35Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 9.2V13.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <circle cx="12" cy="16.6" r="1.05" fill="#FFFFFF"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">未加密提示</div>
+      <div class="sym-name">ic_warning</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="6.8" rx="2.4" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <rect x="3" y="13.2" width="18" height="6.8" rx="2.4" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="7" cy="7.4" r="1.1" fill="#102C40"/>
+  <circle cx="7" cy="16.6" r="1.1" fill="#102C40"/>
+  <path d="M11 7.4H17M11 16.6H17" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="6.8" rx="2.4" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <rect x="3" y="13.2" width="18" height="6.8" rx="2.4" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="7" cy="7.4" r="1.1" fill="#006F62"/>
+  <circle cx="7" cy="16.6" r="1.1" fill="#006F62"/>
+  <path d="M11 7.4H17M11 16.6H17" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="6.8" rx="2.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <rect x="3" y="13.2" width="18" height="6.8" rx="2.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="7" cy="7.4" r="1.1" fill="#FFFFFF"/>
+  <circle cx="7" cy="16.6" r="1.1" fill="#FFFFFF"/>
+  <path d="M11 7.4H17M11 16.6H17" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">自建中继</div>
+      <div class="sym-name">ic_server_relay</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="11.8" r="3.9" stroke="#102C40" stroke-width="1.75"/>
+  <path d="M12 9.8V11.9L13.5 12.9" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="11.8" r="3.9" stroke="#006F62" stroke-width="1.75"/>
+  <path d="M12 9.8V11.9L13.5 12.9" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="11.8" r="3.9" stroke="#FFFFFF" stroke-width="1.75"/>
+  <path d="M12 9.8V11.9L13.5 12.9" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">无人值守</div>
+      <div class="sym-name">ic_unattended</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M2.5 12C4.6 8 8 6 12 6C16 6 19.4 8 21.5 12C19.4 16 16 18 12 18C8 18 4.6 16 2.5 12Z" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="12" r="2.8" stroke="#102C40" stroke-width="1.75"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M2.5 12C4.6 8 8 6 12 6C16 6 19.4 8 21.5 12C19.4 16 16 18 12 18C8 18 4.6 16 2.5 12Z" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="12" r="2.8" stroke="#006F62" stroke-width="1.75"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M2.5 12C4.6 8 8 6 12 6C16 6 19.4 8 21.5 12C19.4 16 16 18 12 18C8 18 4.6 16 2.5 12Z" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="12" cy="12" r="2.8" stroke="#FFFFFF" stroke-width="1.75"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">只读模式</div>
+      <div class="sym-name">ic_eye_readonly</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="2.5" y="5.5" width="19" height="13" rx="3" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="6.8" cy="9.6" r="0.95" fill="#102C40"/>
+  <circle cx="10.2" cy="9.6" r="0.95" fill="#102C40"/>
+  <circle cx="13.8" cy="9.6" r="0.95" fill="#102C40"/>
+  <circle cx="17.2" cy="9.6" r="0.95" fill="#102C40"/>
+  <path d="M7.5 14.5H16.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="2.5" y="5.5" width="19" height="13" rx="3" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="6.8" cy="9.6" r="0.95" fill="#006F62"/>
+  <circle cx="10.2" cy="9.6" r="0.95" fill="#006F62"/>
+  <circle cx="13.8" cy="9.6" r="0.95" fill="#006F62"/>
+  <circle cx="17.2" cy="9.6" r="0.95" fill="#006F62"/>
+  <path d="M7.5 14.5H16.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="2.5" y="5.5" width="19" height="13" rx="3" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <circle cx="6.8" cy="9.6" r="0.95" fill="#FFFFFF"/>
+  <circle cx="10.2" cy="9.6" r="0.95" fill="#FFFFFF"/>
+  <circle cx="13.8" cy="9.6" r="0.95" fill="#FFFFFF"/>
+  <circle cx="17.2" cy="9.6" r="0.95" fill="#FFFFFF"/>
+  <path d="M7.5 14.5H16.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">快捷输入</div>
+      <div class="sym-name">ic_keyboard_control</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M9 4.5H7.2C5.71 4.5 4.5 5.71 4.5 7.2V18.3C4.5 19.79 5.71 21 7.2 21H16.8C18.29 21 19.5 19.79 19.5 18.3V7.2C19.5 5.71 18.29 4.5 16.8 4.5H15" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="9" y="2.8" width="6" height="3.4" rx="1.4" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M8.5 11.2H15.5M8.5 15.2H13.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M9 4.5H7.2C5.71 4.5 4.5 5.71 4.5 7.2V18.3C4.5 19.79 5.71 21 7.2 21H16.8C18.29 21 19.5 19.79 19.5 18.3V7.2C19.5 5.71 18.29 4.5 16.8 4.5H15" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="9" y="2.8" width="6" height="3.4" rx="1.4" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M8.5 11.2H15.5M8.5 15.2H13.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M9 4.5H7.2C5.71 4.5 4.5 5.71 4.5 7.2V18.3C4.5 19.79 5.71 21 7.2 21H16.8C18.29 21 19.5 19.79 19.5 18.3V7.2C19.5 5.71 18.29 4.5 16.8 4.5H15" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="9" y="2.8" width="6" height="3.4" rx="1.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M8.5 11.2H15.5M8.5 15.2H13.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">加密剪贴板</div>
+      <div class="sym-name">ic_clipboard</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="16" rx="3.2" stroke="#102C40" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M6.2 12.6H9L10.9 8.6L13.3 15.4L15.1 12.6H17.8" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="16" rx="3.2" stroke="#006F62" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M6.2 12.6H9L10.9 8.6L13.3 15.4L15.1 12.6H17.8" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <rect x="3" y="4" width="18" height="16" rx="3.2" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"/>
+  <path d="M6.2 12.6H9L10.9 8.6L13.3 15.4L15.1 12.6H17.8" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">连接诊断</div>
+      <div class="sym-name">ic_diagnostics</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M19.8 12.4C19.6 16.6 16.2 19.9 12 19.9C7.64 19.9 4.1 16.36 4.1 12C4.1 7.64 7.64 4.1 12 4.1C14.78 4.1 17.22 5.54 18.62 7.72" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19 4.2V8H15.2" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M19.8 12.4C19.6 16.6 16.2 19.9 12 19.9C7.64 19.9 4.1 16.36 4.1 12C4.1 7.64 7.64 4.1 12 4.1C14.78 4.1 17.22 5.54 18.62 7.72" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19 4.2V8H15.2" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M19.8 12.4C19.6 16.6 16.2 19.9 12 19.9C7.64 19.9 4.1 16.36 4.1 12C4.1 7.64 7.64 4.1 12 4.1C14.78 4.1 17.22 5.54 18.62 7.72" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M19 4.2V8H15.2" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">刷新画面</div>
+      <div class="sym-name">ic_refresh</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 3.4V11.2" stroke="#102C40" stroke-width="1.85" stroke-linecap="round"/>
+  <path d="M16.95 6.45C18.55 7.82 19.55 9.85 19.55 12.1C19.55 16.27 16.17 19.65 12 19.65C7.83 19.65 4.45 16.27 4.45 12.1C4.45 9.85 5.45 7.82 7.05 6.45" stroke="#102C40" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 3.4V11.2" stroke="#006F62" stroke-width="1.85" stroke-linecap="round"/>
+  <path d="M16.95 6.45C18.55 7.82 19.55 9.85 19.55 12.1C19.55 16.27 16.17 19.65 12 19.65C7.83 19.65 4.45 16.27 4.45 12.1C4.45 9.85 5.45 7.82 7.05 6.45" stroke="#006F62" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M12 3.4V11.2" stroke="#FFFFFF" stroke-width="1.85" stroke-linecap="round"/>
+  <path d="M16.95 6.45C18.55 7.82 19.55 9.85 19.55 12.1C19.55 16.27 16.17 19.65 12 19.65C7.83 19.65 4.45 16.27 4.45 12.1C4.45 9.85 5.45 7.82 7.05 6.45" stroke="#FFFFFF" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">断开/停止</div>
+      <div class="sym-name">ic_disconnect</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M13 4.2H5.7C3.93 4.2 2.5 5.63 2.5 7.4V14.4C2.5 16.17 3.93 17.6 5.7 17.6H18.3C20.07 17.6 21.5 16.17 21.5 14.4V10.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8.5 20.5H15.5" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 3.2H20.8C21.19 3.2 21.5 3.51 21.5 3.9V9.6L18.5 7.7L15.5 9.6V3.9C15.5 3.51 15.81 3.2 16.2 3.2Z" stroke="#102C40" stroke-width="1.65" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M13 4.2H5.7C3.93 4.2 2.5 5.63 2.5 7.4V14.4C2.5 16.17 3.93 17.6 5.7 17.6H18.3C20.07 17.6 21.5 16.17 21.5 14.4V10.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8.5 20.5H15.5" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 3.2H20.8C21.19 3.2 21.5 3.51 21.5 3.9V9.6L18.5 7.7L15.5 9.6V3.9C15.5 3.51 15.81 3.2 16.2 3.2Z" stroke="#006F62" stroke-width="1.65" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M13 4.2H5.7C3.93 4.2 2.5 5.63 2.5 7.4V14.4C2.5 16.17 3.93 17.6 5.7 17.6H18.3C20.07 17.6 21.5 16.17 21.5 14.4V10.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M8.5 20.5H15.5" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 3.2H20.8C21.19 3.2 21.5 3.51 21.5 3.9V9.6L18.5 7.7L15.5 9.6V3.9C15.5 3.51 15.81 3.2 16.2 3.2Z" stroke="#FFFFFF" stroke-width="1.65" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">设备书签</div>
+      <div class="sym-name">ic_device_bookmark</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <circle cx="10" cy="8.4" r="3.4" stroke="#102C40" stroke-width="1.75"/>
+  <path d="M3.5 19C4.5 15.7 7 14 10 14C13 14 15.5 15.7 16.5 19" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 6.8C17.8 7.2 19 8.5 19 10.1C19 11.4 18.2 12.5 17 13" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M17.8 14.5C19.3 15.1 20.4 16.3 20.9 18.2" stroke="#102C40" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <circle cx="10" cy="8.4" r="3.4" stroke="#006F62" stroke-width="1.75"/>
+  <path d="M3.5 19C4.5 15.7 7 14 10 14C13 14 15.5 15.7 16.5 19" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 6.8C17.8 7.2 19 8.5 19 10.1C19 11.4 18.2 12.5 17 13" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M17.8 14.5C19.3 15.1 20.4 16.3 20.9 18.2" stroke="#006F62" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <circle cx="10" cy="8.4" r="3.4" stroke="#FFFFFF" stroke-width="1.75"/>
+  <path d="M3.5 19C4.5 15.7 7 14 10 14C13 14 15.5 15.7 16.5 19" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M16.2 6.8C17.8 7.2 19 8.5 19 10.1C19 11.4 18.2 12.5 17 13" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+  <path d="M17.8 14.5C19.3 15.1 20.4 16.3 20.9 18.2" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">协助联系人</div>
+      <div class="sym-name">ic_contacts</div>
+    </div>
+    <div class="sym-card">
+      <div class="sym-row">
+        <span class="sym-box ink"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M4.2 12C4.2 16.31 7.69 19.8 12 19.8C16.31 19.8 19.8 16.31 19.8 12C19.8 7.69 16.31 4.2 12 4.2C9.24 4.2 6.82 5.63 5.42 7.8" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4.6 4.4V8.2H8.4" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 8.2V12.2L14.8 13.8" stroke="#102C40" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box teal"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M4.2 12C4.2 16.31 7.69 19.8 12 19.8C16.31 19.8 19.8 16.31 19.8 12C19.8 7.69 16.31 4.2 12 4.2C9.24 4.2 6.82 5.63 5.42 7.8" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4.6 4.4V8.2H8.4" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 8.2V12.2L14.8 13.8" stroke="#006F62" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+        <span class="sym-box pill"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
+  <path d="M4.2 12C4.2 16.31 7.69 19.8 12 19.8C16.31 19.8 19.8 16.31 19.8 12C19.8 7.69 16.31 4.2 12 4.2C9.24 4.2 6.82 5.63 5.42 7.8" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M4.6 4.4V8.2H8.4" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M12 8.2V12.2L14.8 13.8" stroke="#FFFFFF" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+</span>
+      </div>
+      <div class="sym-title">值守记录</div>
+      <div class="sym-name">ic_history</div>
+    </div>
+
+    </div>
+  </div>
+</div>
+</body>
+</html>

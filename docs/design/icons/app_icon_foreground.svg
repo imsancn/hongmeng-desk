@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Back frosted remote display fill -->
+    <linearGradient id="backScreenFill" x1="572" y1="214" x2="572" y2="564" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.60"/>
+      <stop offset="55%" stop-color="#E6FFF9" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#C8FBF2" stop-opacity="0.22"/>
+    </linearGradient>
+    <!-- Back display glass rim light -->
+    <linearGradient id="backScreenStroke" x1="572" y1="214" x2="572" y2="564" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.90"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#B8F7EC" stop-opacity="0.30"/>
+    </linearGradient>
+    <!-- Front pure-white control display fill -->
+    <linearGradient id="frontScreenFill" x1="472" y1="344" x2="472" y2="698" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#F6FEFC"/>
+      <stop offset="100%" stop-color="#E0FAF4"/>
+    </linearGradient>
+    <!-- Front display subtle bevel stroke -->
+    <linearGradient id="frontScreenStroke" x1="472" y1="344" x2="472" y2="698" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#B8EDE4" stop-opacity="0.76"/>
+    </linearGradient>
+    <!-- Monitor base capsule gradient -->
+    <linearGradient id="standFill" x1="476" y1="738" x2="476" y2="782" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#D2F5EE" stop-opacity="0.80"/>
+    </linearGradient>
+    <!-- Sculpted teal cursor gradient -->
+    <linearGradient id="cursorFill" x1="585" y1="408" x2="486" y2="612" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1FD4C4"/>
+      <stop offset="45%" stop-color="#049C8D"/>
+      <stop offset="100%" stop-color="#00685B"/>
+    </linearGradient>
+    <!-- Cursor specular edge -->
+    <linearGradient id="cursorRim" x1="600" y1="408" x2="470" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8FFF6" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#005248" stop-opacity="0.22"/>
+    </linearGradient>
+    <!-- Soft depth shadow for front display -->
+    <filter id="frontShadow" x="130" y="280" width="660" height="530" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#003E36" flood-opacity="0.26"/>
+    </filter>
+    <!-- Soft elevation shadow for back frosted screen -->
+    <filter id="backShadow" x="260" y="150" width="620" height="500" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#004D43" flood-opacity="0.18"/>
+    </filter>
+    <!-- Soft shadow for base capsule -->
+    <filter id="standShadow" x="320" y="690" width="320" height="145" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#003E36" flood-opacity="0.24"/>
+    </filter>
+    <!-- Crisp micro-shadow for cursor -->
+    <filter id="cursorShadow" x="400" y="370" width="280" height="300" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#004D43" flood-opacity="0.30"/>
+    </filter>
+    <!-- Subtle inner sheen on front display -->
+    <linearGradient id="frontInnerSheen" x1="472" y1="344" x2="472" y2="498" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Back Layer: Frosted Remote Screen (Upper Right, inside 704x704 safe zone) -->
+  <g filter="url(#backShadow)">
+    <rect x="334" y="218" width="468" height="346" rx="58"
+          fill="url(#backScreenFill)" stroke="url(#backScreenStroke)" stroke-width="4"/>
+    <!-- Minimal remote desktop window controls -->
+    <circle cx="728" cy="276" r="10.5" fill="#FFFFFF" fill-opacity="0.76"/>
+    <circle cx="690" cy="276" r="10.5" fill="#FFFFFF" fill-opacity="0.48"/>
+    <rect x="388" y="266" width="82" height="20" rx="10" fill="#FFFFFF" fill-opacity="0.40"/>
+  </g>
+
+  <!-- Front Layer: Pure White Local Control Screen (Lower Left, inside 704x704 safe zone) -->
+  <g filter="url(#frontShadow)">
+    <rect x="222" y="346" width="468" height="346" rx="58"
+          fill="url(#frontScreenFill)" stroke="url(#frontScreenStroke)" stroke-width="3"/>
+    <rect x="238" y="356" width="436" height="132" rx="46" fill="url(#frontInnerSheen)"/>
+    <!-- Delicate UI hint pills suggesting live remote desktop -->
+    <rect x="280" y="402" width="96" height="22" rx="11" fill="#006F62" fill-opacity="0.12"/>
+    <rect x="280" y="446" width="136" height="16" rx="8" fill="#006F62" fill-opacity="0.07"/>
+    <rect x="280" y="478" width="88" height="16" rx="8" fill="#006F62" fill-opacity="0.05"/>
+  </g>
+
+  <!-- Minimalist Display Stand Capsule (optically balanced) -->
+  <g filter="url(#standShadow)">
+    <rect x="394" y="736" width="172" height="44" rx="22" fill="url(#standFill)"/>
+  </g>
+
+  <!-- Sculpted Teal Pointer (bridging Local -> Remote) -->
+  <g filter="url(#cursorShadow)">
+    <path d="M604.2 414.2
+             C615.0 409.3 626.2 420.0 621.7 431.0
+             L551.8 604.4
+             C547.0 616.4 529.6 615.4 526.1 602.9
+             L507.6 537.6
+             C506.4 533.3 503.0 529.9 498.7 528.7
+             L433.4 510.2
+             C420.9 506.7 419.9 489.3 431.9 484.5
+             Z"
+          fill="url(#cursorFill)" stroke="url(#cursorRim)" stroke-width="3.5" stroke-linejoin="round"/>
+    <path d="M601.2 424.5
+             L449.5 491.8
+             L505.0 508.2
+             C509.6 509.6 513.5 512.7 515.8 516.8
+             Z"
+          fill="#FFFFFF" fill-opacity="0.22"/>
+  </g>
+</svg>

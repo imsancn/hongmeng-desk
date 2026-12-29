@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Authentic HarmonyOS continuous-curvature superellipse (p=4.4, margin=24px) -->
+    <clipPath id="hmSquircleClip">
+      <path d="M1000.00,512.00 L999.83,624.02 L999.32,665.46 L998.46,696.40 L997.26,721.99 L995.72,744.17 L993.82,763.90 L991.58,781.77 L988.99,798.15 L986.05,813.28 L982.75,827.36 L979.09,840.50 L975.06,852.83 L970.66,864.41 L965.89,875.31 L960.73,885.59 L955.18,895.28 L949.23,904.43 L942.87,913.06 L936.09,921.20 L928.87,928.87 L921.20,936.09 L913.06,942.87 L904.43,949.23 L895.28,955.18 L885.59,960.73 L875.31,965.89 L864.41,970.66 L852.83,975.06 L840.50,979.09 L827.36,982.75 L813.28,986.05 L798.15,988.99 L781.77,991.58 L763.90,993.82 L744.17,995.72 L721.99,997.26 L696.40,998.46 L665.46,999.32 L624.02,999.83 L512.00,1000.00 L399.98,999.83 L358.54,999.32 L327.60,998.46 L302.01,997.26 L279.83,995.72 L260.10,993.82 L242.23,991.58 L225.85,988.99 L210.72,986.05 L196.64,982.75 L183.50,979.09 L171.17,975.06 L159.59,970.66 L148.69,965.89 L138.41,960.73 L128.72,955.18 L119.57,949.23 L110.94,942.87 L102.80,936.09 L95.13,928.87 L87.91,921.20 L81.13,913.06 L74.77,904.43 L68.82,895.28 L63.27,885.59 L58.11,875.31 L53.34,864.41 L48.94,852.83 L44.91,840.50 L41.25,827.36 L37.95,813.28 L35.01,798.15 L32.42,781.77 L30.18,763.90 L28.28,744.17 L26.74,721.99 L25.54,696.40 L24.68,665.46 L24.17,624.02 L24.00,512.00 L24.17,399.98 L24.68,358.54 L25.54,327.60 L26.74,302.01 L28.28,279.83 L30.18,260.10 L32.42,242.23 L35.01,225.85 L37.95,210.72 L41.25,196.64 L44.91,183.50 L48.94,171.17 L53.34,159.59 L58.11,148.69 L63.27,138.41 L68.82,128.72 L74.77,119.57 L81.13,110.94 L87.91,102.80 L95.13,95.13 L102.80,87.91 L110.94,81.13 L119.57,74.77 L128.72,68.82 L138.41,63.27 L148.69,58.11 L159.59,53.34 L171.17,48.94 L183.50,44.91 L196.64,41.25 L210.72,37.95 L225.85,35.01 L242.23,32.42 L260.10,30.18 L279.83,28.28 L302.01,26.74 L327.60,25.54 L358.54,24.68 L399.98,24.17 L512.00,24.00 L624.02,24.17 L665.46,24.68 L696.40,25.54 L721.99,26.74 L744.17,28.28 L763.90,30.18 L781.77,32.42 L798.15,35.01 L813.28,37.95 L827.36,41.25 L840.50,44.91 L852.83,48.94 L864.41,53.34 L875.31,58.11 L885.59,63.27 L895.28,68.82 L904.43,74.77 L913.06,81.13 L921.20,87.91 L928.87,95.13 L936.09,102.80 L942.87,110.94 L949.23,119.57 L955.18,128.72 L960.73,138.41 L965.89,148.69 L970.66,159.59 L975.06,171.17 L979.09,183.50 L982.75,196.64 L986.05,210.72 L988.99,225.85 L991.58,242.23 L993.82,260.10 L995.72,279.83 L997.26,302.01 L998.46,327.60 L999.32,358.54 L999.83,399.98 Z"/>
+    </clipPath>
+    <linearGradient id="hmBgGrad" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1ED4C3"/>
+      <stop offset="32%" stop-color="#14C4B4"/>
+      <stop offset="72%" stop-color="#069688"/>
+      <stop offset="100%" stop-color="#006F62"/>
+    </linearGradient>
+    <radialGradient id="hmTopGlow" cx="512" cy="96" r="640" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8FFF6" stop-opacity="0.44"/>
+      <stop offset="48%" stop-color="#5DF0E1" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#006F62" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="hmBottomShade" x1="512" y1="680" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#005248" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#00473E" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="hmOuterGlassRim" x1="512" y1="24" x2="512" y2="1000" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.56"/>
+      <stop offset="36%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="82%" stop-color="#003D35" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#002F29" stop-opacity="0.24"/>
+    </linearGradient>
+    <linearGradient id="backScreenFill" x1="572" y1="214" x2="572" y2="564" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.60"/>
+      <stop offset="55%" stop-color="#E6FFF9" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#C8FBF2" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="backScreenStroke" x1="572" y1="214" x2="572" y2="564" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.90"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#B8F7EC" stop-opacity="0.30"/>
+    </linearGradient>
+    <linearGradient id="frontScreenFill" x1="472" y1="344" x2="472" y2="698" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="68%" stop-color="#F6FEFC"/>
+      <stop offset="100%" stop-color="#E0FAF4"/>
+    </linearGradient>
+    <linearGradient id="frontScreenStroke" x1="472" y1="344" x2="472" y2="698" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="100%" stop-color="#B8EDE4" stop-opacity="0.76"/>
+    </linearGradient>
+    <linearGradient id="standFill" x1="476" y1="738" x2="476" y2="782" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#D2F5EE" stop-opacity="0.80"/>
+    </linearGradient>
+    <linearGradient id="cursorFill" x1="585" y1="408" x2="486" y2="612" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1FD4C4"/>
+      <stop offset="45%" stop-color="#049C8D"/>
+      <stop offset="100%" stop-color="#00685B"/>
+    </linearGradient>
+    <linearGradient id="cursorRim" x1="600" y1="408" x2="470" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B8FFF6" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#005248" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="frontInnerSheen" x1="472" y1="344" x2="472" y2="498" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.62"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="frontShadow" x="130" y="280" width="660" height="530" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#003E36" flood-opacity="0.26"/>
+    </filter>
+    <filter id="backShadow" x="260" y="150" width="620" height="500" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#004D43" flood-opacity="0.18"/>
+    </filter>
+    <filter id="standShadow" x="320" y="690" width="320" height="145" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#003E36" flood-opacity="0.24"/>
+    </filter>
+    <filter id="cursorShadow" x="400" y="370" width="280" height="300" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#004D43" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <g clip-path="url(#hmSquircleClip)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#hmBgGrad)"/>
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#hmTopGlow)"/>
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#hmBottomShade)"/>
+
+    <g filter="url(#backShadow)">
+      <rect x="334" y="218" width="468" height="346" rx="58"
+            fill="url(#backScreenFill)" stroke="url(#backScreenStroke)" stroke-width="4"/>
+      <circle cx="728" cy="276" r="10.5" fill="#FFFFFF" fill-opacity="0.76"/>
+      <circle cx="690" cy="276" r="10.5" fill="#FFFFFF" fill-opacity="0.48"/>
+      <rect x="388" y="266" width="82" height="20" rx="10" fill="#FFFFFF" fill-opacity="0.40"/>
+    </g>
+
+    <g filter="url(#frontShadow)">
+      <rect x="222" y="346" width="468" height="346" rx="58"
+            fill="url(#frontScreenFill)" stroke="url(#frontScreenStroke)" stroke-width="3"/>
+      <rect x="238" y="356" width="436" height="132" rx="46" fill="url(#frontInnerSheen)"/>
+      <rect x="280" y="402" width="96" height="22" rx="11" fill="#006F62" fill-opacity="0.12"/>
+      <rect x="280" y="446" width="136" height="16" rx="8" fill="#006F62" fill-opacity="0.07"/>
+      <rect x="280" y="478" width="88" height="16" rx="8" fill="#006F62" fill-opacity="0.05"/>
+    </g>
+
+    <g filter="url(#standShadow)">
+      <rect x="394" y="736" width="172" height="44" rx="22" fill="url(#standFill)"/>
+    </g>
+
+    <g filter="url(#cursorShadow)">
+      <path d="M604.2 414.2
+               C615.0 409.3 626.2 420.0 621.7 431.0
+               L551.8 604.4
+               C547.0 616.4 529.6 615.4 526.1 602.9
+               L507.6 537.6
+               C506.4 533.3 503.0 529.9 498.7 528.7
+               L433.4 510.2
+               C420.9 506.7 419.9 489.3 431.9 484.5
+               Z"
+            fill="url(#cursorFill)" stroke="url(#cursorRim)" stroke-width="3.5" stroke-linejoin="round"/>
+      <path d="M601.2 424.5
+               L449.5 491.8
+               L505.0 508.2
+               C509.6 509.6 513.5 512.7 515.8 516.8
+               Z"
+            fill="#FFFFFF" fill-opacity="0.22"/>
+    </g>
+
+    <path d="M997.00,512.00 L996.83,623.33 L996.32,664.51 L995.47,695.27 L994.28,720.70 L992.74,742.74 L990.86,762.35 L988.64,780.11 L986.06,796.39 L983.14,811.43 L979.86,825.42 L976.22,838.48 L972.21,850.73 L967.84,862.24 L963.10,873.08 L957.97,883.29 L952.46,892.93 L946.55,902.02 L940.22,910.60 L933.48,918.69 L926.31,926.31 L918.69,933.48 L910.60,940.22 L902.02,946.55 L892.93,952.46 L883.29,957.97 L873.08,963.10 L862.24,967.84 L850.73,972.21 L838.48,976.22 L825.42,979.86 L811.43,983.14 L796.39,986.06 L780.11,988.64 L762.35,990.86 L742.74,992.74 L720.70,994.28 L695.27,995.47 L664.51,996.32 L623.33,996.83 L512.00,997.00 L400.67,996.83 L359.49,996.32 L328.73,995.47 L303.30,994.28 L281.26,992.74 L261.65,990.86 L243.89,988.64 L227.61,986.06 L212.57,983.14 L198.58,979.86 L185.52,976.22 L173.27,972.21 L161.76,967.84 L150.92,963.10 L140.71,957.97 L131.07,952.46 L121.98,946.55 L113.40,940.22 L105.31,933.48 L97.69,926.31 L90.52,918.69 L83.78,910.60 L77.45,902.02 L71.54,892.93 L66.03,883.29 L60.90,873.08 L56.16,862.24 L51.79,850.73 L47.78,838.48 L44.14,825.42 L40.86,811.43 L37.94,796.39 L35.36,780.11 L33.14,762.35 L31.26,742.74 L29.72,720.70 L28.53,695.27 L27.68,664.51 L27.17,623.33 L27.00,512.00 L27.17,400.67 L27.68,359.49 L28.53,328.73 L29.72,303.30 L31.26,281.26 L33.14,261.65 L35.36,243.89 L37.94,227.61 L40.86,212.57 L44.14,198.58 L47.78,185.52 L51.79,173.27 L56.16,161.76 L60.90,150.92 L66.03,140.71 L71.54,131.07 L77.45,121.98 L83.78,113.40 L90.52,105.31 L97.69,97.69 L105.31,90.52 L113.40,83.78 L121.98,77.45 L131.07,71.54 L140.71,66.03 L150.92,60.90 L161.76,56.16 L173.27,51.79 L185.52,47.78 L198.58,44.14 L212.57,40.86 L227.61,37.94 L243.89,35.36 L261.65,33.14 L281.26,31.26 L303.30,29.72 L328.73,28.53 L359.49,27.68 L400.67,27.17 L512.00,27.00 L623.33,27.17 L664.51,27.68 L695.27,28.53 L720.70,29.72 L742.74,31.26 L762.35,33.14 L780.11,35.36 L796.39,37.94 L811.43,40.86 L825.42,44.14 L838.48,47.78 L850.73,51.79 L862.24,56.16 L873.08,60.90 L883.29,66.03 L892.93,71.54 L902.02,77.45 L910.60,83.78 L918.69,90.52 L926.31,97.69 L933.48,105.31 L940.22,113.40 L946.55,121.98 L952.46,131.07 L957.97,140.71 L963.10,150.92 L967.84,161.76 L972.21,173.27 L976.22,185.52 L979.86,198.58 L983.14,212.57 L986.06,227.61 L988.64,243.89 L990.86,261.65 L992.74,281.26 L994.28,303.30 L995.47,328.73 L996.32,359.49 L996.83,400.67 Z" fill="none" stroke="url(#hmOuterGlassRim)" stroke-width="6"/>
+  </g>
+</svg>

@@ -1,0 +1,40 @@
+[package]
+name = "hongmeng_desk"
+edition = "2021"
+license = "AGPL-3.0-only"
+version = "1.0.2"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+default = ["host", "controller"]
+host = []
+controller = []
+
+[dependencies]
+protobuf = { version = "=3.7.2", features = ["with-bytes"] }
+bytes = "=1.11.1"
+tokio-util = { version = "=0.7.15", features = ["codec"] }
+ed25519-dalek = { version = "=2.1.1", default-features = false, features = ["fast"] }
+crypto_box = { version = "=0.9.1", default-features = false, features = ["salsa20", "alloc"] }
+xsalsa20poly1305 = "=0.9.1"
+blake2 = "=0.10.6"
+sha2 = "=0.10.8"
+base64 = "=0.22.1"
+ruzstd = "=0.9.1"
+zeroize = "=1.9.2"
+subtle = "=2.6.1"
+curve25519-dalek = { version = "=4.1.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+getrandom = "=0.2.17"
+
+[build-dependencies]
+protobuf-codegen = "=3.7.2"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+strip = "debuginfo"
