@@ -18,6 +18,7 @@ mod host;
 mod input;
 #[cfg(any(feature = "host", test))]
 mod network;
+mod perf;
 #[cfg(any(feature = "host", test))]
 mod protocol;
 mod transport;

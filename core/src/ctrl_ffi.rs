@@ -3,6 +3,7 @@
 use crate::{
     controller::{CtrlConfig, CtrlFailure, CtrlMode, CtrlSession},
     crypto,
+    perf::{PerfHist, PERF_SNAPSHOT_VERSION},
     transport::MAX_TEXT,
 };
 use std::{
@@ -303,4 +304,78 @@ pub unsafe extern "C" fn ctrl_send_text(utf8: *const u8, len: usize) -> bool {
         return false;
     };
     current().is_some_and(|s| s.send_text(text))
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub struct CtrlPerfSnapshotV1 {
+    pub version: u32,
+    pub struct_size: u32,
+    pub queue_frames: u32,
+    pub _pad: u32,
+    pub rx_in: u64,
+    pub rx_bytes: u64,
+    pub rx_accepted: u64,
+    pub queued_bytes: u64,
+    pub oldest_us: u64,
+    pub drop_expired: u64,
+    pub wait_key_drop: u64,
+    pub refresh_wanted: u64,
+    pub refresh_queued: u64,
+    pub refresh_rejected: u64,
+    pub refresh_written: u64,
+    pub rx_queue_hist: PerfHist,
+}
+
+/// # Safety
+/// `out` must point to a writable, properly aligned `CtrlPerfSnapshotV1` initialized with
+/// `version = PERF_SNAPSHOT_VERSION` and `struct_size = size_of::<CtrlPerfSnapshotV1>()`.
+#[no_mangle]
+pub unsafe extern "C" fn ctrl_perf_snapshot(out: *mut CtrlPerfSnapshotV1, reset_hist: bool) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let dst = unsafe { &mut *out };
+    if dst.version != PERF_SNAPSHOT_VERSION
+        || dst.struct_size != std::mem::size_of::<CtrlPerfSnapshotV1>() as u32
+    {
+        return false;
+    }
+    let Some(session) = current() else {
+        *dst = CtrlPerfSnapshotV1 {
+            version: PERF_SNAPSHOT_VERSION,
+            struct_size: std::mem::size_of::<CtrlPerfSnapshotV1>() as u32,
+            ..Default::default()
+        };
+        return true;
+    };
+    let mut s = session.lock();
+    let oldest_us = s
+        .video_queue
+        .front()
+        .map_or(0, |p| p.received_at.elapsed().as_micros() as u64);
+    let rx_queue_hist = if reset_hist {
+        s.perf.rx_queue_hist.take()
+    } else {
+        s.perf.rx_queue_hist
+    };
+    *dst = CtrlPerfSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<CtrlPerfSnapshotV1>() as u32,
+        queue_frames: s.video_queue.len() as u32,
+        _pad: 0,
+        rx_in: s.perf.rx_in,
+        rx_bytes: s.perf.rx_bytes,
+        rx_accepted: s.perf.rx_accepted,
+        queued_bytes: s.perf.queued_bytes,
+        oldest_us,
+        drop_expired: s.perf.drop_expired,
+        wait_key_drop: s.perf.wait_key_drop,
+        refresh_wanted: s.perf.refresh_wanted,
+        refresh_queued: s.perf.refresh_queued,
+        refresh_rejected: s.perf.refresh_rejected,
+        refresh_written: s.perf.refresh_written,
+        rx_queue_hist,
+    };
+    true
 }

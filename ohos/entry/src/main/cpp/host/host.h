@@ -28,6 +28,7 @@ bool hm_arm();
 bool hm_activate(bool);
 bool hm_rotate();
 void hm_started();
+void hm_resume_active();
 bool hm_control(bool);
 bool hm_clipboard(bool);
 bool hm_send_text(const uint8_t*, size_t);
@@ -39,11 +40,30 @@ bool hm_frame(int32_t, const uint8_t*, size_t, int64_t, bool);
 void hm_end(int32_t);
 void hm_close();
 void hm_screen_off();
+struct HostPerfSnapshotV1 {
+    uint32_t version;
+    uint32_t struct_size;
+    uint32_t epoch;
+    uint32_t queue_frames;
+    uint64_t tx_admitted;
+    uint64_t tx_rejected;
+    uint64_t tx_ok;
+    uint64_t tx_bytes;
+    uint64_t write_error;
+    uint64_t unauthorized_tx;
+    uint32_t tx_queue_hist[215];
+    uint32_t write_hist[215];
+};
+bool hm_perf_snapshot(HostPerfSnapshotV1* out, bool reset_hist);
 }
 
 static_assert(sizeof(HostStatus) == 80 && offsetof(HostStatus, videoBytes) == 48 &&
               offsetof(HostStatus, retrySeconds) == 72);
 static_assert(sizeof(InputEvent) == 16);
+static_assert(sizeof(HostPerfSnapshotV1) == 64 + 215 * sizeof(uint32_t) * 2 &&
+              offsetof(HostPerfSnapshotV1, tx_admitted) == 16 &&
+              offsetof(HostPerfSnapshotV1, tx_queue_hist) == 64 &&
+              offsetof(HostPerfSnapshotV1, write_hist) == 64 + 215 * sizeof(uint32_t));
 constexpr int CAPTURING = 5;
 constexpr int SHARING = 6;
 constexpr int LEASE_SETUP = 9;

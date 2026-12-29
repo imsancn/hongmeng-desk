@@ -337,7 +337,7 @@ pub fn run(host: &Host) -> Result<(), Failure> {
     loop {
         {
             let s = host.lock();
-            if !s.lease_active() || !s.os_capture || !host.mode.encrypted() {
+            if !s.lease_active() || !s.os_capture {
                 return Err(Failure::LeaseExpired);
             }
         }

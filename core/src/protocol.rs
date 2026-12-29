@@ -217,6 +217,7 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
             &hello.salt,
             &hello.challenge,
             &login.password,
+            host.mode.encrypted(),
         )?;
         if !ok {
             failures += 1;
@@ -241,6 +242,7 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
             }
             s.password.zeroize();
             s.codec = codec;
+            s.perf.epoch = s.perf.epoch.wrapping_add(1).max(1);
             if let Some(options) = login.option.as_ref() {
                 peer_options(&mut s, options);
             }
@@ -252,10 +254,10 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
                 s.peer.push_str(&label);
             }
             if s.lease.is_some() {
+                let enc_ok = !host.mode.encrypted() || (s.encrypted && ch.cipher.is_some());
                 if !s.lease_active()
                     || !s.os_capture
-                    || !s.encrypted
-                    || ch.cipher.is_none()
+                    || !enc_ok
                     || !s.lease.as_ref().is_some_and(|a| a.target == s.peer_id)
                 {
                     return Err(Failure::AccessConfig);
@@ -537,18 +539,25 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
                     }
                     if let Some((codec, frame)) = frame_to_send {
                         let bytes = frame.data.len() as u64;
+                        let q_us = frame.enqueued_at.elapsed().as_micros() as u64;
                         if let Err(reason) = host.check() {
                             *tx_err_ref.lock().unwrap() = Some(reason);
                             tx_done_ref.store(true, Ordering::Release);
                             let _ = writer.socket.shutdown(Shutdown::Both);
                             break;
                         }
+                        let w_start = Instant::now();
                         if let Err(e) = writer.write(video(frame, codec)) {
+                            {
+                                let mut s = host.lock();
+                                s.perf.write_error = s.perf.write_error.saturating_add(1);
+                            }
                             *tx_err_ref.lock().unwrap() = Some(e.into());
                             tx_done_ref.store(true, Ordering::Release);
                             let _ = writer.socket.shutdown(Shutdown::Both);
                             break;
                         }
+                        let w_us = w_start.elapsed().as_micros() as u64;
                         let mut s = host.lock();
                         if s.phase != Phase::Sharing || s.remaining().is_zero() {
                             break;
@@ -561,6 +570,10 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
                         }
                         s.sent += 1;
                         s.bytes += bytes;
+                        s.perf.tx_ok = s.perf.tx_ok.saturating_add(1);
+                        s.perf.tx_bytes = s.perf.tx_bytes.saturating_add(bytes);
+                        s.perf.tx_queue_hist.record(q_us);
+                        s.perf.write_hist.record(w_us);
                     }
                 }
             })
@@ -617,7 +630,7 @@ pub fn serve(host: &Host, stream: TcpStream, peer: String) -> Result<(), Failure
         if s.phase != Phase::Waiting || s.remaining().is_zero() {
             return Err(Failure::Expired);
         }
-        if s.lease.is_some() && (!host.mode.encrypted() || !s.lease_active() || !s.os_capture) {
+        if s.lease.is_some() && (!s.lease_active() || !s.os_capture) {
             return Err(Failure::AccessConfig);
         }
         s.socket = Some(stream.try_clone()?);

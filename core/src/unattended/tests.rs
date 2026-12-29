@@ -25,7 +25,7 @@ fn ready() -> (Host, Zeroizing<String>) {
     let h = host(true);
     h.prepare_unattended(SELECTOR, 30).unwrap();
     let pw = h.lock().password.clone();
-    assert_eq!(pw.len(), 20);
+    assert_eq!(pw.len(), ACCESS_CODE_LEN);
     assert!(!h.approve());
     assert!(!h.activate(false));
     assert!(h.arm());
@@ -44,34 +44,32 @@ fn ready() -> (Host, Zeroizing<String>) {
 }
 
 #[test]
-fn only_encrypted_desktop_with_a_valid_selector_and_finite_term() {
-    assert_eq!(
-        host(false).prepare_unattended(SELECTOR, 30),
-        Err(Failure::AccessConfig)
-    );
-    let h = host(true);
-    for id in [
-        "",
-        "peer@other",
-        "one two",
-        "中文",
-        &h.identity.id,
-        &"x".repeat(33),
-    ] {
-        assert_eq!(h.prepare_unattended(id, 30), Err(Failure::AccessConfig));
-    }
-    for minutes in [-1, 0, 31, 600] {
-        assert_eq!(
-            h.prepare_unattended(SELECTOR, minutes),
-            Err(Failure::AccessConfig)
-        );
-    }
-    for minutes in [30, 120, 480] {
-        let h = host(true);
-        h.prepare_unattended(SELECTOR, minutes).unwrap();
-        assert_eq!(h.lock().phase, Phase::Setup);
-        assert!(!h.lock().lease_active());
-        assert!(!h.rotate());
+fn valid_selector_and_finite_term_required_for_lan_and_encrypted() {
+    for encrypted in [false, true] {
+        let h = host(encrypted);
+        for id in [
+            "",
+            "peer@other",
+            "one two",
+            "中文",
+            &h.identity.id,
+            &"x".repeat(33),
+        ] {
+            assert_eq!(h.prepare_unattended(id, 30), Err(Failure::AccessConfig));
+        }
+        for minutes in [-1, 0, 31, 600] {
+            assert_eq!(
+                h.prepare_unattended(SELECTOR, minutes),
+                Err(Failure::AccessConfig)
+            );
+        }
+        for minutes in [30, 120, 480] {
+            let h = host(encrypted);
+            h.prepare_unattended(SELECTOR, minutes).unwrap();
+            assert_eq!(h.lock().phase, Phase::Setup);
+            assert!(!h.lock().lease_active());
+            assert!(!h.rotate());
+        }
     }
 }
 
@@ -86,12 +84,18 @@ fn id_and_fresh_response_required_failures_survive_reconnect() {
     let fresh = crypto::hash_password(&pw, &salt, "second");
     s.transition(Phase::Authenticating);
     assert_eq!(
-        s.verify_login(SELECTOR, &salt, "first", &old),
+        s.verify_login(SELECTOR, &salt, "first", &old, true),
         Err(Failure::Handshake)
     );
     s.encrypted = true;
-    assert_eq!(s.verify_login("unlisted", &salt, "first", &old), Ok(false));
-    assert_eq!(s.verify_login(SELECTOR, &salt, "first", &old), Ok(true));
+    assert_eq!(
+        s.verify_login("unlisted", &salt, "first", &old, true),
+        Ok(false)
+    );
+    assert_eq!(
+        s.verify_login(SELECTOR, &salt, "first", &old, true),
+        Ok(true)
+    );
     assert_eq!(
         s.return_to_standby(Failure::Disconnected),
         Ok(Duration::from_secs(2))
@@ -99,18 +103,27 @@ fn id_and_fresh_response_required_failures_survive_reconnect() {
     assert!(!s.encrypted);
     s.transition(Phase::Authenticating);
     s.encrypted = true;
-    assert_eq!(s.verify_login(SELECTOR, &salt, "second", &old), Ok(false));
-    assert_eq!(s.verify_login(SELECTOR, &salt, "second", &fresh), Ok(true));
+    assert_eq!(
+        s.verify_login(SELECTOR, &salt, "second", &old, true),
+        Ok(false)
+    );
+    assert_eq!(
+        s.verify_login(SELECTOR, &salt, "second", &fresh, true),
+        Ok(true)
+    );
     for count in 3..MAX_DENIED {
-        assert_eq!(s.verify_login(SELECTOR, &salt, "second", &[]), Ok(false));
+        assert_eq!(
+            s.verify_login(SELECTOR, &salt, "second", &[], true),
+            Ok(false)
+        );
         assert_eq!(s.lease.as_ref().unwrap().denied, count);
     }
     assert_eq!(
-        s.verify_login(SELECTOR, &salt, "second", &[]),
+        s.verify_login(SELECTOR, &salt, "second", &[], true),
         Err(Failure::AccessLocked)
     );
     assert_eq!(
-        s.verify_login(SELECTOR, &salt, "second", &fresh),
+        s.verify_login(SELECTOR, &salt, "second", &fresh, true),
         Err(Failure::AccessLocked)
     );
     assert_eq!(
@@ -199,18 +212,105 @@ fn until(message: &str, check: impl Fn() -> bool) {
 }
 
 #[test]
-fn selector_cannot_be_sent_over_compatible_plaintext() {
-    let cfg = CtrlConfig {
-        mode: CtrlMode::parse(0, "127.0.0.1", "", "", "").unwrap(),
-        password: Zeroizing::new("2".repeat(20)),
-        decoder_pref: 0,
-        read_only: true,
-        clip_enabled: false,
-    };
-    assert!(matches!(
-        CtrlSession::connect_as(cfg, SELECTOR),
-        Err(CtrlFailure::Config)
-    ));
+fn invalid_unattended_access_code_lengths_rejected() {
+    for bad_len in [0, 6, 7, 9, 20] {
+        let cfg = CtrlConfig {
+            mode: CtrlMode::parse(0, "127.0.0.1", "", "", "").unwrap(),
+            password: Zeroizing::new("2".repeat(bad_len)),
+            decoder_pref: 0,
+            read_only: true,
+            clip_enabled: false,
+        };
+        assert!(matches!(
+            CtrlSession::connect_as(cfg, SELECTOR),
+            Err(CtrlFailure::Config)
+        ));
+    }
+}
+
+#[test]
+fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
+    const RUSTDESK_ID: &str = "1427234037";
+    let h = Arc::new(host(false));
+    h.prepare_unattended(RUSTDESK_ID, 30).unwrap();
+    let pw = h.lock().password.clone();
+    assert_eq!(pw.len(), ACCESS_CODE_LEN);
+    assert!(h.arm());
+    h.capture_started();
+    assert!(!h.submit(Codec::H264, b"probe", 0, true));
+    assert_eq!(h.lock().phase, Phase::Ready);
+    assert!(h.activate(true));
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    for n in 1..=2 {
+        h.lock().transition(Phase::Waiting);
+        let incoming = listener.try_clone().unwrap();
+        let worker = h.clone();
+        let server = thread::spawn(move || {
+            let (stream, _) = incoming.accept().unwrap();
+            protocol::serve(&worker, stream, "127.0.0.1".to_string())
+        });
+        let ctrl = CtrlSession::connect_as(
+            CtrlConfig {
+                mode: CtrlMode::parse(0, &addr, "", "", "").unwrap(),
+                password: pw.clone(),
+                decoder_pref: 0,
+                read_only: false,
+                clip_enabled: false,
+            },
+            RUSTDESK_ID,
+        )
+        .unwrap();
+        until("lan unattended authenticated", || {
+            h.lock().phase == Phase::Capturing
+        });
+        assert!(h.submit(Codec::H264, b"lan-key", 2, true));
+        until("lan unattended streaming", || {
+            let st = ctrl.status();
+            st.phase == CtrlPhase::Streaming as i32 && st.rx == 1 && h.lock().sent == 1
+        });
+        assert_eq!(ctrl.status().encrypted, 0);
+        assert_eq!(h.lock().lease.as_ref().unwrap().sessions, n);
+        if n == 1 {
+            assert!(h.lock().set_input(true));
+            until("input permitted", || ctrl.status().kb_perm == 1);
+            h.lock().revoke_input();
+            until("input revoked", || ctrl.status().kb_perm == 0);
+        }
+        ctrl.disconnect();
+        assert_eq!(server.join().unwrap(), Ok(()));
+        assert_eq!(
+            h.lock().return_to_standby(Failure::None),
+            Ok(Duration::from_secs(1))
+        );
+    }
+
+    // Wrong peer ID with valid password must fail and increment denied.
+    h.lock().transition(Phase::Waiting);
+    let incoming = listener.try_clone().unwrap();
+    let worker = h.clone();
+    let server = thread::spawn(move || {
+        let (stream, _) = incoming.accept().unwrap();
+        protocol::serve(&worker, stream, "127.0.0.1".to_string())
+    });
+    let bad = CtrlSession::connect_as(
+        CtrlConfig {
+            mode: CtrlMode::parse(0, &addr, "", "", "").unwrap(),
+            password: pw,
+            decoder_pref: 0,
+            read_only: true,
+            clip_enabled: false,
+        },
+        "9999999999",
+    )
+    .unwrap();
+    until("wrong id denied", || {
+        h.lock().lease.as_ref().unwrap().denied >= 1
+    });
+    bad.disconnect();
+    let _ = server.join().unwrap();
+    h.finish(Failure::None);
 }
 
 #[test]

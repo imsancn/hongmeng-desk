@@ -4,6 +4,7 @@
 //! and self-hosted hbbs+hbbr relay (KX v1, fail-closed, never trusts peer relay URL).
 use crate::{
     crypto,
+    perf::PerfHist,
     transport::{self, Channel, IN_LIMIT, MAX_FRAME, MAX_TEXT, VERSION},
     wire::{
         message::{self as m, message::Union as Body, permission_info::Permission, Message},
@@ -30,6 +31,7 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const NO_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const VIDEO_QUEUE_CAP: usize = 32;
 const VIDEO_QUEUE_SOFT_CAP: usize = 10;
+const UNATTENDED_CODE_LEN: usize = 8;
 const OUT_QUEUE_CAP: usize = 128;
 
 // Values are part of the native ABI.
@@ -188,10 +190,129 @@ pub struct CtrlConfig {
     pub clip_enabled: bool,
 }
 
+/// Policy thresholds for controller video queue-age and byte-budget control.
+/// Disabled by default (`enabled: false`) to preserve the legacy 10/32 frame baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueAgeConfig {
+    pub enabled: bool,
+    pub soft_ms: u64,
+    pub hard_ms: u64,
+    pub max_bytes: usize,
+    pub refresh_cooldown_ms: u64,
+    pub refresh_retry_ms: u64,
+}
+
+impl Default for QueueAgeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            soft_ms: 33,
+            hard_ms: 80,
+            max_bytes: 16 * 1024 * 1024,
+            refresh_cooldown_ms: 250,
+            refresh_retry_ms: 500,
+        }
+    }
+}
+
+impl QueueAgeConfig {
+    #[inline]
+    fn soft_age(&self) -> Duration {
+        Duration::from_millis(self.soft_ms)
+    }
+
+    #[inline]
+    fn hard_age(&self) -> Duration {
+        Duration::from_millis(self.hard_ms)
+    }
+
+    #[inline]
+    fn refresh_cooldown(&self) -> Duration {
+        Duration::from_millis(self.refresh_cooldown_ms)
+    }
+
+    #[inline]
+    fn refresh_retry(&self) -> Duration {
+        Duration::from_millis(self.refresh_retry_ms)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct H264NalFlags {
+    has_idr: bool,
+    has_sps: bool,
+    has_pps: bool,
+}
+
+/// Scans an Annex-B H.264 access unit for IDR (5), SPS (7), and PPS (8) NAL headers.
+fn scan_h264_nals(data: &[u8]) -> H264NalFlags {
+    let mut flags = H264NalFlags::default();
+    let len = data.len();
+    let mut i = 0;
+    while i + 3 < len {
+        if data[i] == 0 && data[i + 1] == 0 {
+            let nal_pos = if data[i + 2] == 1 {
+                i + 3
+            } else if data[i + 2] == 0 && i + 4 < len && data[i + 3] == 1 {
+                i + 4
+            } else {
+                i += 1;
+                continue;
+            };
+            if nal_pos < len {
+                match data[nal_pos] & 0x1F {
+                    5 => flags.has_idr = true,
+                    7 => flags.has_sps = true,
+                    8 => flags.has_pps = true,
+                    _ => {}
+                }
+                if flags.has_idr && flags.has_sps && flags.has_pps {
+                    return flags;
+                }
+                i = nal_pos + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    flags
+}
+
+#[inline]
+fn is_sync_point_with_csd(codec: CtrlCodec, data: &[u8], key: bool, decoder_has_csd: bool) -> bool {
+    match codec {
+        CtrlCodec::H264 => {
+            let nal = scan_h264_nals(data);
+            nal.has_idr && ((nal.has_sps && nal.has_pps) || decoder_has_csd)
+        }
+        CtrlCodec::Vp8 => key,
+        CtrlCodec::Undecided => false,
+    }
+}
+
 pub struct VideoPacket {
     pub data: Vec<u8>,
     pub codec: CtrlCodec,
     pub key: bool,
+    pub received_at: Instant,
+    pub stale: bool,
+}
+
+#[derive(Default)]
+pub struct CtrlPerf {
+    pub rx_in: u64,
+    pub rx_bytes: u64,
+    pub rx_accepted: u64,
+    pub queued_bytes: u64,
+    pub max_queued_bytes: u64,
+    pub max_oldest_us: u64,
+    pub drop_expired: u64,
+    pub wait_key_drop: u64,
+    pub refresh_wanted: u64,
+    pub refresh_queued: u64,
+    pub refresh_rejected: u64,
+    pub refresh_written: u64,
+    pub rx_queue_hist: PerfHist,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -244,13 +365,24 @@ pub struct CtrlState {
     pub incoming: Option<Zeroizing<String>>,
     pub text_skipped: bool,
     pub password: Zeroizing<String>,
+    pub queue_cfg: QueueAgeConfig,
+    pub decoder_has_csd: bool,
+    pub queue_gen: u64,
     pub need_keyframe: bool,
+    pub allow_oversized_key_once: bool,
     pub refresh_pending: bool,
+    pub last_refresh_enqueued_at: Option<Instant>,
+    pub last_refresh_sent_at: Option<Instant>,
+    pub refresh_retry_due_at: Option<Instant>,
+    pub refresh_retried: bool,
+    pub last_sync_received_at: Option<Instant>,
+    pub last_recovered_at: Option<Instant>,
     pub close_requested: bool,
     pub stopped: bool,
     pub socket: Option<TcpStream>,
     pub outgoing: VecDeque<(Instant, Body)>,
     pub video_queue: VecDeque<VideoPacket>,
+    pub perf: CtrlPerf,
 }
 
 impl CtrlState {
@@ -258,14 +390,180 @@ impl CtrlState {
         matches!(self.phase, CtrlPhase::Ended | CtrlPhase::Failed)
     }
 
-    fn enqueue(&mut self, body: Body) {
-        self.enqueue_after(Duration::ZERO, body);
+    fn enqueue(&mut self, body: Body) -> bool {
+        self.enqueue_after(Duration::ZERO, body)
     }
 
-    fn enqueue_after(&mut self, delay: Duration, body: Body) {
-        if !self.stopped && self.outgoing.len() < OUT_QUEUE_CAP {
-            self.outgoing.push_back((Instant::now() + delay, body));
+    pub(crate) fn enqueue_after(&mut self, delay: Duration, body: Body) -> bool {
+        if self.stopped {
+            return false;
         }
+        if self.outgoing.len() < OUT_QUEUE_CAP {
+            self.outgoing.push_back((Instant::now() + delay, body));
+            return true;
+        }
+        // Never drop a key-up release because of queued coalescible mouse moves.
+        let is_key_release = matches!(&body, Body::KeyEvent(k) if !k.down && !k.press);
+        if is_key_release {
+            if let Some(pos) = self
+                .outgoing
+                .iter()
+                .position(|(_, b)| matches!(b, Body::MouseEvent(m) if (m.mask & 0x7) == 0))
+            {
+                self.outgoing.remove(pos);
+                self.outgoing.push_back((Instant::now() + delay, body));
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn enqueue_refresh_at(&mut self, now: Instant, is_retry: bool) -> bool {
+        if self.stopped {
+            self.perf.refresh_wanted = self.perf.refresh_wanted.saturating_add(1);
+            self.perf.refresh_rejected = self.perf.refresh_rejected.saturating_add(1);
+            return false;
+        }
+        if self.queue_cfg.enabled && !is_retry {
+            if let Some(last) = self.last_refresh_enqueued_at {
+                if now.saturating_duration_since(last) < self.queue_cfg.refresh_cooldown() {
+                    return false;
+                }
+            }
+        }
+        self.perf.refresh_wanted = self.perf.refresh_wanted.saturating_add(1);
+        let mut misc = m::Misc::new();
+        misc.set_refresh_video(true);
+        if self.enqueue_after(Duration::ZERO, Body::Misc(misc)) {
+            self.perf.refresh_queued = self.perf.refresh_queued.saturating_add(1);
+            self.refresh_pending = true;
+            self.last_refresh_enqueued_at = Some(now);
+            if self.queue_cfg.enabled {
+                if is_retry {
+                    self.refresh_retry_due_at = None;
+                    self.refresh_retried = true;
+                } else {
+                    self.refresh_retry_due_at = Some(now + self.queue_cfg.refresh_retry());
+                    self.refresh_retried = false;
+                }
+            }
+            true
+        } else {
+            self.perf.refresh_rejected = self.perf.refresh_rejected.saturating_add(1);
+            self.refresh_pending = false;
+            if is_retry {
+                // Keep retryable once outbound queue space is available.
+                self.refresh_retried = false;
+            }
+            false
+        }
+    }
+
+    fn enqueue_refresh(&mut self) -> bool {
+        self.enqueue_refresh_at(Instant::now(), false)
+    }
+
+    pub(crate) fn poll_refresh_retry_at(&mut self, now: Instant) -> bool {
+        if self.stopped
+            || self.phase != CtrlPhase::Streaming
+            || !self.queue_cfg.enabled
+            || !self.refresh_pending
+            || self.refresh_retried
+        {
+            return false;
+        }
+        if self.refresh_retry_due_at.is_some_and(|due| now >= due) {
+            return self.enqueue_refresh_at(now, true);
+        }
+        false
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn set_decoder_has_csd(&mut self, has_csd: bool) {
+        self.decoder_has_csd = has_csd;
+    }
+
+    #[inline]
+    fn record_max_oldest_at(&mut self, now: Instant) {
+        if let Some(front) = self.video_queue.front() {
+            let age_us = now.saturating_duration_since(front.received_at).as_micros() as u64;
+            self.perf.max_oldest_us = self.perf.max_oldest_us.max(age_us);
+        }
+    }
+
+    fn clear_video_queue(&mut self, count_dropped: bool, count_expired: bool) {
+        let n = self.video_queue.len();
+        if n > 0 {
+            if count_dropped {
+                self.dropped = self.dropped.saturating_add(n as u32);
+            }
+            if count_expired {
+                self.perf.drop_expired = self.perf.drop_expired.saturating_add(n as u64);
+            }
+            self.video_queue.clear();
+        }
+        self.perf.queued_bytes = 0;
+    }
+
+    fn drop_video_prefix(&mut self, count: usize, count_expired: bool) {
+        let n = count.min(self.video_queue.len());
+        for _ in 0..n {
+            if let Some(pkt) = self.video_queue.pop_front() {
+                self.perf.queued_bytes = self.perf.queued_bytes.saturating_sub(pkt.data.len() as u64);
+                self.dropped = self.dropped.saturating_add(1);
+                if count_expired {
+                    self.perf.drop_expired = self.perf.drop_expired.saturating_add(1);
+                }
+            }
+        }
+        if self.video_queue.is_empty() {
+            self.perf.queued_bytes = 0;
+        }
+    }
+
+    pub(crate) fn reset_queue_state(&mut self) {
+        self.clear_video_queue(false, false);
+        self.need_keyframe = false;
+        self.decoder_has_csd = false;
+        self.allow_oversized_key_once = false;
+        self.refresh_pending = false;
+        self.last_refresh_enqueued_at = None;
+        self.last_refresh_sent_at = None;
+        self.refresh_retry_due_at = None;
+        self.refresh_retried = false;
+        self.last_sync_received_at = None;
+        self.last_recovered_at = None;
+        self.queue_gen = self.queue_gen.wrapping_add(1);
+    }
+
+    fn find_latest_fresh_sync(&self, now: Instant) -> Option<usize> {
+        let hard = self.queue_cfg.hard_age();
+        let has_csd = self.decoder_has_csd;
+        self.video_queue.iter().rposition(|pkt| {
+            now.saturating_duration_since(pkt.received_at) < hard
+                && is_sync_point_with_csd(pkt.codec, &pkt.data, pkt.key, has_csd)
+        })
+    }
+
+    fn mark_soft_stale(&mut self, now: Instant) {
+        let soft = self.queue_cfg.soft_age();
+        for pkt in &mut self.video_queue {
+            if !pkt.stale && now.saturating_duration_since(pkt.received_at) >= soft {
+                pkt.stale = true;
+            }
+        }
+    }
+
+    fn front_oversized_sync_excess(&self, now: Instant, max_bytes: u64) -> u64 {
+        let hard = self.queue_cfg.hard_age();
+        self.video_queue
+            .front()
+            .filter(|p| {
+                now.saturating_duration_since(p.received_at) < hard
+                    && is_sync_point_with_csd(p.codec, &p.data, p.key, self.decoder_has_csd)
+                    && (p.data.len() as u64) > max_bytes
+            })
+            .map_or(0, |p| (p.data.len() as u64).saturating_sub(max_bytes))
     }
 
     pub(crate) fn enqueue_mouse(&mut self, ev: m::MouseEvent) {
@@ -301,45 +599,231 @@ impl CtrlState {
     }
 
     pub(crate) fn push_video(&mut self, data: Vec<u8>, codec: CtrlCodec, key: bool) -> bool {
+        self.push_video_at(data, codec, key, Instant::now())
+    }
+
+    pub(crate) fn push_video_at(
+        &mut self,
+        data: Vec<u8>,
+        codec: CtrlCodec,
+        key: bool,
+        now: Instant,
+    ) -> bool {
         if data.is_empty() || data.len() > MAX_FRAME {
             self.dropped = self.dropped.saturating_add(1);
             return false;
         }
-        if self.need_keyframe {
-            if !key {
+        let pkt_bytes = data.len() as u64;
+        self.perf.rx_in = self.perf.rx_in.saturating_add(1);
+        self.perf.rx_bytes = self.perf.rx_bytes.saturating_add(pkt_bytes);
+
+        if self.codec != CtrlCodec::Undecided && self.codec != codec {
+            self.reset_queue_state();
+        }
+        self.codec = codec;
+
+        if !self.queue_cfg.enabled {
+            // Default legacy Group A behavior (10/32 frame caps).
+            if self.need_keyframe {
+                if !key {
+                    self.dropped = self.dropped.saturating_add(1);
+                    self.perf.wait_key_drop = self.perf.wait_key_drop.saturating_add(1);
+                    return false;
+                }
+                self.need_keyframe = false;
+                self.last_recovered_at = Some(now);
+            }
+            let mut requested_refresh = false;
+            if key {
+                self.last_sync_received_at = Some(now);
+                if self.refresh_pending {
+                    self.last_recovered_at = Some(now);
+                }
+                self.refresh_pending = false;
+                self.refresh_retry_due_at = None;
+                self.refresh_retried = false;
+                if self.video_queue.len() >= 2 {
+                    self.clear_video_queue(true, false);
+                }
+            } else if self.video_queue.len() >= VIDEO_QUEUE_CAP {
+                self.clear_video_queue(true, false);
+                self.need_keyframe = true;
                 self.dropped = self.dropped.saturating_add(1);
+                return self.enqueue_refresh_at(now, false);
+            } else if self.video_queue.len() >= VIDEO_QUEUE_SOFT_CAP && !self.refresh_pending {
+                requested_refresh = self.enqueue_refresh_at(now, false);
+            }
+            self.record_max_oldest_at(now);
+            self.video_bytes = self.video_bytes.saturating_add(pkt_bytes);
+            self.rx = self.rx.saturating_add(1);
+            self.perf.rx_accepted = self.perf.rx_accepted.saturating_add(1);
+            self.perf.queued_bytes = self.perf.queued_bytes.saturating_add(pkt_bytes);
+            self.perf.max_queued_bytes = self.perf.max_queued_bytes.max(self.perf.queued_bytes);
+            self.video_queue.push_back(VideoPacket {
+                data,
+                codec,
+                key,
+                received_at: now,
+                stale: false,
+            });
+            return requested_refresh;
+        }
+
+        // Queue-age and byte-budget policy enabled.
+        self.record_max_oldest_at(now);
+        let is_sync = is_sync_point_with_csd(codec, &data, key, self.decoder_has_csd);
+        if self.need_keyframe {
+            if !is_sync {
+                self.dropped = self.dropped.saturating_add(1);
+                self.perf.wait_key_drop = self.perf.wait_key_drop.saturating_add(1);
                 return false;
             }
-            self.need_keyframe = false;
         }
+
+        self.mark_soft_stale(now);
+        let hard = self.queue_cfg.hard_age();
+        let max_bytes = self.queue_cfg.max_bytes as u64;
         let mut requested_refresh = false;
-        if key {
-            self.refresh_pending = false;
-            if self.video_queue.len() >= 2 {
-                self.dropped = self.dropped.saturating_add(self.video_queue.len() as u32);
-                self.video_queue.clear();
+
+        if is_sync {
+            let was_recovering = self.need_keyframe || self.refresh_pending;
+            self.last_sync_received_at = Some(now);
+            if was_recovering {
+                self.last_recovered_at = Some(now);
             }
-        } else if self.video_queue.len() >= VIDEO_QUEUE_CAP {
-            self.dropped = self.dropped.saturating_add(self.video_queue.len() as u32);
-            self.video_queue.clear();
-            self.need_keyframe = true;
-            self.refresh_pending = true;
-            self.dropped = self.dropped.saturating_add(1);
-            let mut misc = m::Misc::new();
-            misc.set_refresh_video(true);
-            self.enqueue(Body::Misc(misc));
-            return true;
-        } else if self.video_queue.len() >= VIDEO_QUEUE_SOFT_CAP && !self.refresh_pending {
-            self.refresh_pending = true;
-            let mut misc = m::Misc::new();
-            misc.set_refresh_video(true);
-            self.enqueue(Body::Misc(misc));
-            requested_refresh = true;
+            self.need_keyframe = false;
+            self.refresh_pending = false;
+            self.refresh_retry_due_at = None;
+            self.refresh_retried = false;
+
+            let expired_front = self
+                .video_queue
+                .front()
+                .is_some_and(|p| now.saturating_duration_since(p.received_at) >= hard);
+            let over_bytes = self.perf.queued_bytes.saturating_add(pkt_bytes) > max_bytes;
+            if self.video_queue.len() >= 2 || expired_front || over_bytes {
+                self.clear_video_queue(true, expired_front || over_bytes);
+            }
+            // Allow a single legitimate large keyframe to enter after clear/fast-forward
+            // even when its size exceeds `max_bytes`, preventing recovery deadlock.
+            self.allow_oversized_key_once = false;
+        } else {
+            let hard_age_hit = self
+                .video_queue
+                .front()
+                .is_some_and(|p| now.saturating_duration_since(p.received_at) >= hard);
+            let excess = self.front_oversized_sync_excess(now, max_bytes);
+            let byte_hit = self
+                .perf
+                .queued_bytes
+                .saturating_add(pkt_bytes)
+                .saturating_sub(excess)
+                > max_bytes;
+            let frame_cap_hit = self.video_queue.len() >= VIDEO_QUEUE_CAP;
+
+            if hard_age_hit || byte_hit || frame_cap_hit {
+                let mut recovered = false;
+                if let Some(sync_idx) = self.find_latest_fresh_sync(now) {
+                    self.drop_video_prefix(sync_idx, true);
+                    let excess_after = self.front_oversized_sync_excess(now, max_bytes);
+                    let fits_bytes = self
+                        .perf
+                        .queued_bytes
+                        .saturating_add(pkt_bytes)
+                        .saturating_sub(excess_after)
+                        <= max_bytes;
+                    if fits_bytes && self.video_queue.len() < VIDEO_QUEUE_CAP {
+                        recovered = true;
+                    }
+                }
+                if !recovered {
+                    self.clear_video_queue(true, true);
+                    self.need_keyframe = true;
+                    self.allow_oversized_key_once = true;
+                    self.dropped = self.dropped.saturating_add(1);
+                    self.perf.wait_key_drop = self.perf.wait_key_drop.saturating_add(1);
+                    return self.enqueue_refresh_at(now, false);
+                }
+            }
+
+            if self.video_queue.len() >= VIDEO_QUEUE_SOFT_CAP && !self.refresh_pending {
+                requested_refresh = self.enqueue_refresh_at(now, false);
+            }
         }
-        self.video_bytes = self.video_bytes.saturating_add(data.len() as u64);
+
+        self.video_bytes = self.video_bytes.saturating_add(pkt_bytes);
         self.rx = self.rx.saturating_add(1);
-        self.video_queue.push_back(VideoPacket { data, codec, key });
+        self.perf.rx_accepted = self.perf.rx_accepted.saturating_add(1);
+        self.perf.queued_bytes = self.perf.queued_bytes.saturating_add(pkt_bytes);
+        self.perf.max_queued_bytes = self.perf.max_queued_bytes.max(self.perf.queued_bytes);
+        self.video_queue.push_back(VideoPacket {
+            data,
+            codec,
+            key,
+            received_at: now,
+            stale: false,
+        });
         requested_refresh
+    }
+
+    pub(crate) fn pop_video_state_at(&mut self, now: Instant) -> (Option<VideoPacket>, bool) {
+        if self.video_queue.is_empty() {
+            return (None, false);
+        }
+        self.record_max_oldest_at(now);
+        let mut notify_out = false;
+        if self.queue_cfg.enabled {
+            let hard = self.queue_cfg.hard_age();
+            let max_bytes = self.queue_cfg.max_bytes as u64;
+            let hard_age_hit = self
+                .video_queue
+                .front()
+                .is_some_and(|p| now.saturating_duration_since(p.received_at) >= hard);
+            let excess = self.front_oversized_sync_excess(now, max_bytes);
+            let byte_hit = self.perf.queued_bytes.saturating_sub(excess) > max_bytes;
+            if hard_age_hit || byte_hit {
+                let mut recovered = false;
+                if let Some(sync_idx) = self.find_latest_fresh_sync(now) {
+                    self.drop_video_prefix(sync_idx, true);
+                    let excess_after = self.front_oversized_sync_excess(now, max_bytes);
+                    if self.perf.queued_bytes.saturating_sub(excess_after) <= max_bytes {
+                        recovered = true;
+                    }
+                }
+                if !recovered {
+                    self.clear_video_queue(true, true);
+                    self.need_keyframe = true;
+                    self.allow_oversized_key_once = true;
+                    notify_out = self.enqueue_refresh_at(now, false);
+                    return (None, notify_out);
+                }
+            }
+            self.mark_soft_stale(now);
+        }
+
+        let Some(mut pkt) = self.video_queue.pop_front() else {
+            return (None, notify_out);
+        };
+        self.perf.queued_bytes = self.perf.queued_bytes.saturating_sub(pkt.data.len() as u64);
+        if self.video_queue.is_empty() {
+            self.perf.queued_bytes = 0;
+        }
+        let q_dur = now.saturating_duration_since(pkt.received_at);
+        let q_us = q_dur.as_micros() as u64;
+        self.perf.max_oldest_us = self.perf.max_oldest_us.max(q_us);
+        self.perf.rx_queue_hist.record(q_us);
+        if self.queue_cfg.enabled {
+            if q_dur >= self.queue_cfg.soft_age() {
+                pkt.stale = true;
+            }
+            if pkt.codec == CtrlCodec::H264 {
+                let nal = scan_h264_nals(&pkt.data);
+                if nal.has_sps && nal.has_pps {
+                    self.decoder_has_csd = true;
+                }
+            }
+        }
+        (Some(pkt), notify_out)
     }
 
     pub fn snapshot(&self) -> CtrlSnapshot {
@@ -396,11 +880,11 @@ impl CtrlSession {
         let encrypted_mode = cfg.mode.encrypted();
         let unattended = !selector.is_empty();
         // A stable label is opt-in for a preauthorized connection. Ordinary
-        // invitations still use an ephemeral ID. Never send the label on LAN plaintext.
+        // invitations still use an ephemeral ID.
         let client_id = if selector.is_empty() {
             let rand_id = crypto::random_bytes::<4>().map_err(|_| CtrlFailure::Config)?;
             format!("ctrl-{:08x}", u32::from_le_bytes(rand_id))
-        } else if encrypted_mode && transport::valid_peer_id(selector) && cfg.password.len() == 20 {
+        } else if transport::valid_peer_id(selector) && cfg.password.len() == UNATTENDED_CODE_LEN {
             selector.to_owned()
         } else {
             return Err(CtrlFailure::Config);
@@ -431,13 +915,24 @@ impl CtrlSession {
                 incoming: None,
                 text_skipped: false,
                 password: cfg.password,
+                queue_cfg: QueueAgeConfig::default(),
+                decoder_has_csd: false,
+                queue_gen: 0,
                 need_keyframe: false,
+                allow_oversized_key_once: false,
                 refresh_pending: false,
+                last_refresh_enqueued_at: None,
+                last_refresh_sent_at: None,
+                refresh_retry_due_at: None,
+                refresh_retried: false,
+                last_sync_received_at: None,
+                last_recovered_at: None,
                 close_requested: false,
                 stopped: false,
                 socket: None,
                 outgoing: VecDeque::new(),
                 video_queue: VecDeque::new(),
+                perf: CtrlPerf::default(),
             }),
             out_cv: Condvar::new(),
             video_cv: Condvar::new(),
@@ -488,7 +983,7 @@ impl CtrlSession {
             s.incoming = None;
             s.text_skipped = false;
             s.outgoing.clear();
-            s.video_queue.clear();
+            s.reset_queue_state();
             if let Some(sock) = s.socket.take() {
                 let _ = sock.shutdown(Shutdown::Both);
             }
@@ -505,6 +1000,7 @@ impl CtrlSession {
             s.password.zeroize();
             s.incoming = None;
             s.text_skipped = false;
+            s.reset_queue_state();
         }
         self.out_cv.notify_all();
         self.video_cv.notify_all();
@@ -515,7 +1011,24 @@ impl CtrlSession {
     }
 
     pub fn pop_video(&self) -> Option<VideoPacket> {
-        self.lock().video_queue.pop_front()
+        self.pop_video_at(Instant::now())
+    }
+
+    pub(crate) fn pop_video_at(&self, now: Instant) -> Option<VideoPacket> {
+        let (pkt, notify_out) = self.lock().pop_video_state_at(now);
+        if notify_out {
+            self.out_cv.notify_one();
+        }
+        pkt
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn poll_refresh_retry_at(&self, now: Instant) -> bool {
+        let notify = self.lock().poll_refresh_retry_at(now);
+        if notify {
+            self.out_cv.notify_one();
+        }
+        notify
     }
 
     pub fn pending_video(&self) -> usize {
@@ -537,16 +1050,16 @@ impl CtrlSession {
     }
 
     pub fn refresh(&self) {
-        {
+        let notify = {
             let mut s = self.lock();
             if s.stopped || s.phase != CtrlPhase::Streaming {
                 return;
             }
-            let mut misc = m::Misc::new();
-            misc.set_refresh_video(true);
-            s.enqueue(Body::Misc(misc));
+            s.enqueue_refresh()
+        };
+        if notify {
+            self.out_cv.notify_one();
         }
-        self.out_cv.notify_one();
     }
 
     pub fn set_options(&self, read_only: bool, clip_enabled: bool) -> bool {
@@ -991,10 +1504,16 @@ fn apply_peer_display(st: &mut CtrlState, info: &m::PeerInfo) {
     .or_else(|| info.displays.first());
     if let Some(disp) = chosen {
         if (64..=7680).contains(&disp.width) && (64..=4320).contains(&disp.height) {
+            let res_changed = st.width != 0
+                && st.height != 0
+                && (st.width != disp.width || st.height != disp.height);
             st.width = disp.width;
             st.height = disp.height;
             st.origin_x = disp.x;
             st.origin_y = disp.y;
+            if res_changed {
+                st.reset_queue_state();
+            }
         }
     }
     let host = sanitize_label(&info.hostname);
@@ -1132,12 +1651,18 @@ fn handle_message(
             let mut st = s.lock();
             if st.phase == CtrlPhase::Streaming {
                 if vf.has_h264s() {
+                    if st.codec != CtrlCodec::Undecided && st.codec != CtrlCodec::H264 {
+                        st.reset_queue_state();
+                    }
                     st.codec = CtrlCodec::H264;
                     for f in &vf.h264s().frames {
                         notify_out |= st.push_video(f.data.to_vec(), CtrlCodec::H264, f.key);
                         notify_video = true;
                     }
                 } else if vf.has_vp8s() {
+                    if st.codec != CtrlCodec::Undecided && st.codec != CtrlCodec::Vp8 {
+                        st.reset_queue_state();
+                    }
                     st.codec = CtrlCodec::Vp8;
                     for f in &vf.vp8s().frames {
                         notify_out |= st.push_video(f.data.to_vec(), CtrlCodec::Vp8, f.key);
@@ -1183,10 +1708,16 @@ fn handle_message(
                 let disp = misc.switch_display();
                 if (64..=7680).contains(&disp.width) && (64..=4320).contains(&disp.height) {
                     let mut st = s.lock();
+                    let res_changed = st.width != 0
+                        && st.height != 0
+                        && (st.width != disp.width || st.height != disp.height);
                     st.width = disp.width;
                     st.height = disp.height;
                     st.origin_x = disp.x;
                     st.origin_y = disp.y;
+                    if res_changed {
+                        st.reset_queue_state();
+                    }
                 }
             }
         }
@@ -1253,9 +1784,13 @@ fn run_session(s: &CtrlSession, ch: Channel) -> Result<(), CtrlFailure> {
                             stop_now = true;
                             send_close = st.close_requested;
                         } else {
+                            let _ = st.poll_refresh_retry_at(now);
                             while batch.len() < 32 {
                                 if st.outgoing.front().is_some_and(|(at, _)| *at <= now) {
                                     if let Some((_, body)) = st.outgoing.pop_front() {
+                                        if matches!(&body, Body::Misc(m) if m.has_refresh_video()) {
+                                            st.last_refresh_sent_at = Some(now);
+                                        }
                                         batch.push(body);
                                     }
                                 } else {
@@ -1267,6 +1802,11 @@ fn run_session(s: &CtrlSession, ch: Channel) -> Result<(), CtrlFailure> {
                                 wait_dur = wait_dur.min(next_ping);
                                 if let Some((at, _)) = st.outgoing.front() {
                                     wait_dur = wait_dur.min(at.saturating_duration_since(now));
+                                }
+                                if st.queue_cfg.enabled && st.refresh_pending && !st.refresh_retried {
+                                    if let Some(due) = st.refresh_retry_due_at {
+                                        wait_dur = wait_dur.min(due.saturating_duration_since(now));
+                                    }
                                 }
                                 let (_st, _) = s.out_cv.wait_timeout(st, wait_dur).unwrap();
                                 continue;
@@ -1283,11 +1823,20 @@ fn run_session(s: &CtrlSession, ch: Channel) -> Result<(), CtrlFailure> {
                         break;
                     }
                     if !batch.is_empty() {
+                        let refresh_count = batch
+                            .iter()
+                            .filter(|b| matches!(b, Body::Misc(m) if m.has_refresh_video()))
+                            .count() as u64;
                         if let Err(e) = writer.write_batch(batch) {
                             *tx_err_ref.lock().unwrap() = Some(e.into());
                             tx_done_ref.store(true, Ordering::Release);
                             let _ = writer.socket.shutdown(Shutdown::Both);
                             break;
+                        }
+                        if refresh_count > 0 {
+                            let mut st = s.lock();
+                            st.perf.refresh_written =
+                                st.perf.refresh_written.saturating_add(refresh_count);
                         }
                         continue;
                     }

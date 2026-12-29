@@ -6,6 +6,7 @@ use crate::{
     host::{Codec, Failure, Host, Identity, Phase, MAX_FRAME, MAX_TEXT},
     input::Event,
     network::{self, Mode},
+    perf::{PerfHist, PERF_SNAPSHOT_VERSION},
 };
 use std::{
     ffi::{c_char, CStr},
@@ -106,7 +107,7 @@ pub unsafe extern "C" fn hm_begin(
         }
         let mode = Mode::parse(method, &read(address)?, &read(relay)?, &read(key)?)?;
         let target = read(target)?;
-        if (minutes == 0) != target.is_empty() || (minutes != 0 && !mode.encrypted()) {
+        if (minutes == 0) != target.is_empty() {
             return Err(Failure::AccessConfig);
         }
         let identity = if mode.encrypted() {
@@ -272,6 +273,17 @@ pub extern "C" fn hm_started() {
     }
 }
 
+/// Clears any stale buffered frames, requires a fresh keyframe, and advances the
+/// epoch counter when transitioning out of unattended standby back to active.
+#[no_mangle]
+pub extern "C" fn hm_resume_active() {
+    if let Some(host) = current() {
+        let mut s = host.lock();
+        s.request_key();
+        s.perf.epoch = s.perf.epoch.wrapping_add(1).max(1);
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn hm_control(enabled: bool) -> bool {
     let Some(host) = current() else { return false };
@@ -394,4 +406,71 @@ pub unsafe extern "C" fn hm_frame(
     }
     current()
         .is_some_and(|host| host.submit(codec, std::slice::from_raw_parts(data, len), pts, key))
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub struct HostPerfSnapshotV1 {
+    pub version: u32,
+    pub struct_size: u32,
+    pub epoch: u32,
+    pub queue_frames: u32,
+    pub tx_admitted: u64,
+    pub tx_rejected: u64,
+    pub tx_ok: u64,
+    pub tx_bytes: u64,
+    pub write_error: u64,
+    pub unauthorized_tx: u64,
+    pub tx_queue_hist: PerfHist,
+    pub write_hist: PerfHist,
+}
+
+/// # Safety
+/// `out` must point to a writable, properly aligned `HostPerfSnapshotV1` initialized with
+/// `version = PERF_SNAPSHOT_VERSION` and `struct_size = size_of::<HostPerfSnapshotV1>()`.
+#[no_mangle]
+pub unsafe extern "C" fn hm_perf_snapshot(out: *mut HostPerfSnapshotV1, reset_hist: bool) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let dst = unsafe { &mut *out };
+    if dst.version != PERF_SNAPSHOT_VERSION
+        || dst.struct_size != std::mem::size_of::<HostPerfSnapshotV1>() as u32
+    {
+        return false;
+    }
+    let Some(host) = current() else {
+        *dst = HostPerfSnapshotV1 {
+            version: PERF_SNAPSHOT_VERSION,
+            struct_size: std::mem::size_of::<HostPerfSnapshotV1>() as u32,
+            ..Default::default()
+        };
+        return true;
+    };
+    let mut s = host.lock();
+    let tx_queue_hist = if reset_hist {
+        s.perf.tx_queue_hist.take()
+    } else {
+        s.perf.tx_queue_hist
+    };
+    let write_hist = if reset_hist {
+        s.perf.write_hist.take()
+    } else {
+        s.perf.write_hist
+    };
+    *dst = HostPerfSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<HostPerfSnapshotV1>() as u32,
+        epoch: s.perf.epoch,
+        queue_frames: s.frames.len() as u32,
+        tx_admitted: s.perf.tx_admitted,
+        tx_rejected: s.perf.tx_rejected,
+        tx_ok: s.perf.tx_ok,
+        tx_bytes: s.perf.tx_bytes,
+        write_error: s.perf.write_error,
+        unauthorized_tx: s.perf.unauthorized_tx,
+        tx_queue_hist,
+        write_hist,
+    };
+    true
 }

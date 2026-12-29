@@ -137,15 +137,17 @@ export struct Notice {
 @Component
 export struct LanConfirmation {
   @Link accepted: boolean
+  @Prop dense: boolean = false
 
   build() {
     Row({ space: 8 }) {
       Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.accepted).selectedColor(TEAL).width(19).height(19)
         .accessibilityText('确认仅在可信局域网内使用')
         .onChange((checked: boolean) => { this.accepted = checked })
-      Text('屏幕和键鼠数据未加密。我确认仅在可信局域网内使用。')
-        .fontSize(14).fontColor('#82460F').lineHeight(21).layoutWeight(1)
+      Text(this.dense ? '屏幕和键鼠未加密，我确认仅在可信局域网使用。' :
+        '屏幕和键鼠数据未加密。我确认仅在可信局域网内使用。')
+        .fontSize(this.dense ? 13 : 14).fontColor('#82460F').lineHeight(21).layoutWeight(1)
         .onClick(() => { this.accepted = !this.accepted })
-    }.width('100%').padding(10).backgroundColor('#FFF6E8').borderRadius(10)
+    }.width('100%').padding(this.dense ? 6 : 10).backgroundColor('#FFF6E8').borderRadius(10)
   }
 }

@@ -17,6 +17,60 @@ interface RemotePoint {
   y: number
 }
 
+interface ContentRect {
+  x: number
+  y: number
+  w: number
+  h: number
+  scale: number
+}
+
+// Shared aspect-ratio-preserving fit rect (excludes letterbox/pillarbox black bars).
+// Matches native surface_renderer.h::computeContentRect for identical display & pointer mapping.
+function computeContentRect(viewportW: number, viewportH: number, streamW: number, streamH: number): ContentRect | undefined {
+  if (streamW <= 0 || streamH <= 0 || viewportW <= 0 || viewportH <= 0) {
+    return undefined
+  }
+  const scale = Math.min(viewportW / streamW, viewportH / streamH)
+  if (!(scale > 0)) {
+    return undefined
+  }
+  const w = streamW * scale
+  const h = streamH * scale
+  const x = (viewportW - w) / 2
+  const y = (viewportH - h) / 2
+  return { x: x, y: y, w: w, h: h, scale: scale }
+}
+
+class SurfaceBridgeController extends XComponentController {
+  private onCreatedCb: (surfaceId: string) => void
+  private onChangedCb: (surfaceId: string, rect: SurfaceRect) => void
+  private onDestroyedCb: (surfaceId: string) => void
+
+  constructor(
+    onCreated: (surfaceId: string) => void,
+    onChanged: (surfaceId: string, rect: SurfaceRect) => void,
+    onDestroyed: (surfaceId: string) => void
+  ) {
+    super()
+    this.onCreatedCb = onCreated
+    this.onChangedCb = onChanged
+    this.onDestroyedCb = onDestroyed
+  }
+
+  onSurfaceCreated(surfaceId: string): void {
+    this.onCreatedCb(surfaceId)
+  }
+
+  onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
+    this.onChangedCb(surfaceId, rect)
+  }
+
+  onSurfaceDestroyed(surfaceId: string): void {
+    this.onDestroyedCb(surfaceId)
+  }
+}
+
 @Component
 export struct ControllerPanel {
   @BuilderParam homeHeader: () => void = this.EmptyHeader
@@ -56,21 +110,39 @@ export struct ControllerPanel {
   @State private peerLabel: string = ''
   @State private tip: string = ''
   @State private error: boolean = false
-  @State private fps: string = '—'
+  @State private decFps: string = '—'
+  @State private submitFps: string = '—'
   @State private rate: string = '—'
   @State private frameMap: image.PixelMap | undefined = undefined
+  @State private renderPath: number = 0
+  @State private surfaceFailed: boolean = false
+  @State private surfaceDrawW: number = 0
+  @State private surfaceDrawH: number = 0
+  private readonly useFrameSnapshot: boolean = true
   private rawState: CtrlStatus = native.status()
   private frameBuf: ArrayBuffer | undefined = undefined
+  private activeSurfaceId: string = ''
+  private surfacePxW: number = 0
+  private surfacePxH: number = 0
+  private surfaceController: SurfaceBridgeController = new SurfaceBridgeController(
+    (surfaceId: string) => { this.handleSurfaceCreated(surfaceId) },
+    (surfaceId: string, rect: SurfaceRect) => { this.handleSurfaceChanged(surfaceId, rect) },
+    (surfaceId: string) => { this.handleSurfaceDestroyed(surfaceId) }
+  )
   private lastUiSync: number = 0
   private lastMoveX: number = -1
   private lastMoveY: number = -1
   private lastMoveBtns: number = -1
   private book: AddressBook | undefined
   private timer: number = -1
+  private frameGen: number = 0
   private lastSeq: number = 0
   private lastSample: number = 0
   private lastDec: number = 0
+  private lastUiSubmitted: number = 0
+  private uiSubmitted: number = 0
   private lastBytes: number = 0
+  private rateGen: number = 0
   private pressedButtons: number = 0
   private viewportW: number = 0
   private viewportH: number = 0
@@ -98,11 +170,22 @@ export struct ControllerPanel {
     this.generation++
     clearInterval(this.timer)
     this.password = ''
+    this.detachSurface(true)
     this.releaseMap()
     native.disconnect()
   }
 
   private notify(message: string, bad: boolean = false): void {
+    // Brief acknowledgements must not resize the remote screen under the pointer.
+    if (message && !bad && this.state.phase === CtrlPhase.Streaming) {
+      try {
+        this.getUIContext().getPromptAction().showToast({ message: message, duration: 1800 })
+        this.tip = ''
+        return
+      } catch {
+        // Fall back to the inline notice if a toast is unavailable.
+      }
+    }
     this.tip = message
     this.error = bad
   }
@@ -116,8 +199,99 @@ export struct ControllerPanel {
     }
   }
 
+  private shouldUseSurface(): boolean {
+    return this.renderPath === 1 && this.state.codec === 264 && !this.surfaceFailed
+  }
+
+  private activeStreamW(): number {
+    return this.rawState.streamW > 0 ? this.rawState.streamW : this.rawState.width
+  }
+
+  private activeStreamH(): number {
+    return this.rawState.streamH > 0 ? this.rawState.streamH : this.rawState.height
+  }
+
+  private updateSurfaceLayout(): void {
+    const rect = computeContentRect(this.viewportW, this.viewportH, this.activeStreamW(), this.activeStreamH())
+    if (rect !== undefined) {
+      this.surfaceDrawW = rect.w
+      this.surfaceDrawH = rect.h
+    } else {
+      this.surfaceDrawW = 0
+      this.surfaceDrawH = 0
+    }
+  }
+
+  private bindSurface(surfaceId: string, widthPx: number, heightPx: number): void {
+    if (!surfaceId || widthPx <= 0 || heightPx <= 0 || !this.shouldUseSurface()) {
+      return
+    }
+    const ok = native.setRenderSurface(surfaceId, widthPx, heightPx)
+    if (!ok) {
+      this.surfaceFailed = true
+      this.activeSurfaceId = ''
+      this.releaseMap()
+      native.setRenderPath(0)
+      native.refresh()
+    }
+  }
+
+  private detachSurface(clearNative: boolean): void {
+    this.activeSurfaceId = ''
+    this.surfacePxW = 0
+    this.surfacePxH = 0
+    this.surfaceDrawW = 0
+    this.surfaceDrawH = 0
+    if (clearNative) {
+      native.clearRenderSurface()
+    }
+  }
+
+  private handleSurfaceLoad(): void {
+    try {
+      const id = this.surfaceController.getXComponentSurfaceId()
+      if (id && id.length > 0) {
+        this.activeSurfaceId = id
+        this.updateSurfaceLayout()
+        if (this.surfacePxW > 0 && this.surfacePxH > 0) {
+          this.bindSurface(id, this.surfacePxW, this.surfacePxH)
+        }
+      }
+    } catch {
+      this.surfaceFailed = true
+      this.detachSurface(true)
+      native.setRenderPath(0)
+      native.refresh()
+    }
+  }
+
+  private handleSurfaceCreated(surfaceId: string): void {
+    this.activeSurfaceId = surfaceId
+    this.updateSurfaceLayout()
+    if (this.surfacePxW > 0 && this.surfacePxH > 0) {
+      this.bindSurface(surfaceId, this.surfacePxW, this.surfacePxH)
+    }
+  }
+
+  private handleSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
+    this.activeSurfaceId = surfaceId
+    const w = Math.round(rect.surfaceWidth)
+    const h = Math.round(rect.surfaceHeight)
+    if (w > 0 && h > 0) {
+      this.surfacePxW = w
+      this.surfacePxH = h
+      this.updateSurfaceLayout()
+      this.bindSurface(surfaceId, w, h)
+    }
+  }
+
+  private handleSurfaceDestroyed(surfaceId: string): void {
+    if (this.activeSurfaceId === surfaceId) {
+      this.detachSurface(true)
+    }
+  }
+
   private useBookmark(item: PeerBookmark): void {
-    if (this.unattended && item.method === CtrlMethod.Lan) { return }
     this.setMode(item.method)
     this.target = item.method === CtrlMethod.Relay ? item.peerId : item.address
     this.peerId = item.peerId
@@ -136,7 +310,7 @@ export struct ControllerPanel {
     if (!this.automatic) { return }
     // A device ID cannot contain dots or a port. Direct connections still need explicit consent.
     const direct = value.includes('.') || value.includes(':')
-    const next = direct ? (this.unattended ? CtrlMethod.Pinned : CtrlMethod.Lan) : CtrlMethod.Relay
+    const next = direct ? CtrlMethod.Lan : CtrlMethod.Relay
     if (next !== this.method) {
       this.method = next
       this.password = ''
@@ -145,7 +319,6 @@ export struct ControllerPanel {
   }
 
   private setMode(next: number, automatic: boolean = false): void {
-    if (this.unattended && next === CtrlMethod.Lan) { return }
     this.automatic = automatic
     this.password = ''
     this.confirmedLan = false
@@ -211,6 +384,7 @@ export struct ControllerPanel {
     const list = this.bookmarks.filter((item: PeerBookmark) => item.name !== entry.name)
     if (list.length >= 40) { this.notify('最多保存 40 台设备，请先移除一台。', true); return }
     list.unshift(entry)
+    this.getUIContext().getFocusController().clearFocus()
     this.saving = true
     try {
       await this.book.saveBookmarks(list)
@@ -249,10 +423,10 @@ export struct ControllerPanel {
       this.notify('使用设备 ID 连接时，请填写自建服务器地址和公钥。', true)
       return
     }
-    const pw = this.password
-    if (this.unattended && (this.method === CtrlMethod.Lan || !this.controllerId ||
-      !/^[23456789abcdefghijkmnpqrstuvwxyz]{20}$/.test(pw))) {
-      this.notify('无人值守需要加密连接、本机主控 ID 和 20 位小写访问码。', true)
+    const pw = this.unattended ? this.password.trim().replace(/[\s-]/g, '').toLowerCase() : this.password
+    if (this.unattended && (!this.controllerId ||
+      !/^[23456789abcdefghijkmnpqrstuvwxyz]{8}$/.test(pw))) {
+      this.notify('无人值守需要本机主控 ID 和 8 位访问码。', true)
       return
     }
 
@@ -263,11 +437,16 @@ export struct ControllerPanel {
     this.clipCompose = ''
     this.quickText = ''
     this.peerLabel = ''
+    this.frameGen = 0
     this.lastSeq = 0
     this.lastSample = 0
     this.lastDec = 0
+    this.lastUiSubmitted = 0
+    this.uiSubmitted = 0
     this.lastBytes = 0
-    this.fps = '—'
+    this.rateGen = 0
+    this.decFps = '—'
+    this.submitFps = '—'
     this.rate = '—'
     this.pressedButtons = 0
     this.lastMoveX = -1
@@ -275,9 +454,12 @@ export struct ControllerPanel {
     this.lastMoveBtns = -1
     this.lastUiSync = 0
     this.sessionFocused = false
+    this.surfaceFailed = false
+    this.detachSurface(true)
     this.releaseMap()
     this.notify('')
 
+    native.setRenderPath(this.renderPath)
     const rc = native.connect(
       this.method, addr, relay, key, target.peerId, pw, this.unattended ? this.controllerId : '',
       this.decoderPref, this.readOnly, false
@@ -315,13 +497,24 @@ export struct ControllerPanel {
     this.receivedClip = ''
     this.quickText = ''
     this.peerLabel = ''
+    this.frameGen = 0
     this.lastSeq = 0
+    this.lastSample = 0
+    this.lastDec = 0
+    this.lastUiSubmitted = 0
+    this.uiSubmitted = 0
+    this.lastBytes = 0
+    this.rateGen = 0
+    this.decFps = '—'
+    this.submitFps = '—'
+    this.rate = '—'
+    this.surfaceFailed = false
+    this.detachSurface(true)
     this.releaseMap()
     native.disconnect()
     this.rawState = native.status()
     this.state = this.rawState
     this.onSession(false)
-    this.scroll.scrollEdge(Edge.Top)
     this.notify(message, failed)
   }
 
@@ -342,10 +535,6 @@ export struct ControllerPanel {
         this.peerLabel = native.text(CtrlField.PeerLabel)
         this.notify('')
       }
-      if (!this.sessionFocused) {
-        this.sessionFocused = true
-        this.focusViewport()
-      }
       if (next.text === 1) {
         const text = native.text(CtrlField.ReceivedText)
         if (text.length > 0) {
@@ -362,15 +551,27 @@ export struct ControllerPanel {
         native.setOptions(this.readOnly, false)
       }
 
+      if (next.generation !== this.rateGen) {
+        this.rateGen = next.generation
+        this.lastSample = 0
+        this.lastDec = next.dec
+        this.lastUiSubmitted = this.uiSubmitted
+        this.lastBytes = next.bytes
+        this.decFps = '—'
+        this.submitFps = '—'
+        this.rate = '—'
+      }
       if (this.lastSample && now - this.lastSample >= 1000) {
         const elapsed = now - this.lastSample
-        this.fps = ((next.dec - this.lastDec) * 1000 / elapsed).toFixed(1)
+        this.decFps = ((next.dec - this.lastDec) * 1000 / elapsed).toFixed(1)
+        this.submitFps = ((this.uiSubmitted - this.lastUiSubmitted) * 1000 / elapsed).toFixed(1)
         this.rate = ((next.bytes - this.lastBytes) * 8 / elapsed / 1000).toFixed(2)
         this.lastSample = 0
       }
       if (!this.lastSample) {
         this.lastSample = now
         this.lastDec = next.dec
+        this.lastUiSubmitted = this.uiSubmitted
         this.lastBytes = next.bytes
       }
     }
@@ -378,11 +579,16 @@ export struct ControllerPanel {
     const uiChanged =
       next.phase !== prev.phase ||
       next.error !== prev.error ||
+      next.codec !== prev.codec ||
       next.encrypted !== prev.encrypted ||
       next.kxVersion !== prev.kxVersion ||
       next.relay !== prev.relay ||
       next.width !== prev.width ||
       next.height !== prev.height ||
+      next.streamW !== prev.streamW ||
+      next.streamH !== prev.streamH ||
+      next.renderPath !== prev.renderPath ||
+      next.lowLatency !== prev.lowLatency ||
       next.kbPerm !== prev.kbPerm ||
       next.clipPerm !== prev.clipPerm ||
       next.readOnly !== prev.readOnly ||
@@ -392,12 +598,64 @@ export struct ControllerPanel {
     if (uiChanged || (this.tool === SessionTool.Details && now - this.lastUiSync >= 200)) {
       this.state = next
       this.lastUiSync = now
+      this.updateSurfaceLayout()
     }
 
-    if (next.frameSeq > this.lastSeq && next.previewW > 0 && next.previewH > 0) {
+    if (this.shouldUseSurface() && prev.renderPath === 1 && next.renderPath === 0) {
+      this.surfaceFailed = true
+      this.detachSurface(false)
+      this.releaseMap()
+    }
+
+    // Never consume the same decoded output on both Surface and PixelMap paths.
+    if (this.shouldUseSurface() && next.renderPath === 1) {
+      if (this.frameMap !== undefined) {
+        this.releaseMap()
+      }
+      return
+    }
+
+    if (this.useFrameSnapshot) {
+      const snap = native.readFrameSnapshot(this.frameGen, this.lastSeq, this.frameBuf)
+      if (snap !== undefined) {
+        if (snap.generation !== this.frameGen) {
+          this.lastSeq = 0
+          this.frameGen = snap.generation
+          this.frameBuf = undefined
+          this.lastSample = 0
+          this.decFps = '—'
+          this.submitFps = '—'
+          this.rate = '—'
+          this.releaseMap()
+        }
+        if (snap.seq > this.lastSeq && snap.previewW > 0 && snap.previewH > 0) {
+          try {
+            const map = image.createPixelMapSync(snap.rgba, {
+              size: { width: snap.previewW, height: snap.previewH },
+              srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+              pixelFormat: image.PixelMapFormat.RGBA_8888,
+              editable: false
+            })
+            const old = this.frameMap
+            this.frameMap = map
+            this.frameBuf = snap.rgba
+            this.lastSeq = snap.seq
+            this.uiSubmitted++
+            native.reportUiSubmit(true)
+            if (old !== undefined) {
+              old.release().catch(() => {})
+            }
+          } catch {
+            // Do NOT advance lastSeq on conversion failure.
+            this.frameBuf = undefined
+            native.reportUiSubmit(false)
+            this.notify('解码画面转换失败。', true)
+          }
+        }
+      }
+    } else if (next.frameSeq > this.lastSeq && next.previewW > 0 && next.previewH > 0) {
       const buf = native.readFrame(this.frameBuf)
       if (buf !== undefined) {
-        this.frameBuf = buf
         try {
           const map = image.createPixelMapSync(buf, {
             size: { width: next.previewW, height: next.previewH },
@@ -407,11 +665,16 @@ export struct ControllerPanel {
           })
           const old = this.frameMap
           this.frameMap = map
+          this.frameBuf = buf
           this.lastSeq = next.frameSeq
+          this.uiSubmitted++
+          native.reportUiSubmit(true)
           if (old !== undefined) {
             old.release().catch(() => {})
           }
         } catch {
+          this.frameBuf = undefined
+          native.reportUiSubmit(false)
           this.notify('解码画面转换失败。', true)
         }
       }
@@ -485,18 +748,14 @@ export struct ControllerPanel {
   }
 
   private mapCoord(localX: number, localY: number): RemotePoint | undefined {
-    const rw = this.rawState.width
-    const rh = this.rawState.height
-    if (rw <= 0 || rh <= 0 || this.viewportW <= 0 || this.viewportH <= 0) {
+    const rw = this.activeStreamW()
+    const rh = this.activeStreamH()
+    const rect = computeContentRect(this.viewportW, this.viewportH, rw, rh)
+    if (rect === undefined) {
       return undefined
     }
-    const scale = Math.min(this.viewportW / rw, this.viewportH / rh)
-    const drawW = rw * scale
-    const drawH = rh * scale
-    const offX = (this.viewportW - drawW) / 2
-    const offY = (this.viewportH - drawH) / 2
-    const u = (localX - offX) / drawW
-    const v = (localY - offY) / drawH
+    const u = (localX - rect.x) / rect.w
+    const v = (localY - rect.y) / rect.h
     if (u < 0 || u > 1 || v < 0 || v > 1) {
       return undefined
     }
@@ -603,18 +862,11 @@ export struct ControllerPanel {
   ConnectionOptions() {
     Column({ space: 12 }) {
       Text('连接方式').fontSize(14).fontColor(BODY)
-      if (this.unattended) {
-        ChoiceBar({ labels: ['自动识别', '公钥直连', '自建中继'],
-          selected: this.automatic ? 0 : this.method,
-          onSelect: (index: number) => { this.setMode(index === 0 ? this.method : index, index === 0) } })
-      } else {
-        ChoiceBar({ labels: ['自动识别', '局域网', '公钥直连', '自建中继'],
-          selected: this.automatic ? 0 : this.method + 1,
-          onSelect: (index: number) => { this.setMode(index - 1, index === 0) } })
-      }
+      ChoiceBar({ labels: ['自动识别', '局域网', '公钥直连', '自建中继'],
+        selected: this.automatic ? 0 : this.method + 1,
+        onSelect: (index: number) => { this.setMode(index - 1, index === 0) } })
       if (this.automatic) {
-        PanelNote({ text: this.unattended ? '输入 IP 地址使用公钥直连，设备 ID 使用自建中继。' :
-          '输入 IP 地址使用局域网直连，设备 ID 使用自建中继。' })
+        PanelNote({ text: '输入 IP 地址默认使用局域网直连，设备 ID 使用自建中继；如需无服务器加密请选「公钥直连」。' })
       }
       Text('视频解码').fontSize(14).fontColor(BODY).margin({ top: 4 })
       ChoiceBar({ labels: DECODERS, selected: this.decoderPref,
@@ -629,16 +881,19 @@ export struct ControllerPanel {
       Column() {
         DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.tiny,
           hint: this.automatic ? '设备 ID 或 IP 地址' : (this.method === CtrlMethod.Relay ? '目标设备 ID' : 'IP 地址或 IP:端口'),
-          onEdit: (v: string) => { this.selectTarget(v) } })
+          onEdit: (v: string) => {
+            // Recreating the form after a call can echo its initial text.
+            if (v !== this.target) { this.selectTarget(v) }
+          } })
       }.width(this.inlineFields ? '53%' : '100%')
       Column() {
         DeskField({ label: this.unattended ? '访问码' : '连接码', value: this.password, kind: InputType.Password, dense: this.tiny,
-          hint: this.unattended ? '20 位访问码' : (this.tiny ? '连接码' : '连接码或访问密码'),
+          hint: this.unattended ? '8 位访问码' : (this.tiny ? '连接码' : '连接码或访问密码'),
           onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
       }.width(this.inlineFields ? '44.5%' : '100%').margin({ top: this.inlineFields ? 0 : 14 })
     }.width('100%')
     if (this.method === CtrlMethod.Lan) {
-      LanConfirmation({ accepted: $confirmedLan })
+      LanConfirmation({ accepted: $confirmedLan, dense: this.tiny })
     } else if (this.method === CtrlMethod.Pinned) {
       DeskField({ label: '目标设备 ID', value: this.peerId, hint: '对方显示的设备 ID', limit: 32,
         onEdit: (v: string) => { this.peerId = v } })
@@ -692,8 +947,7 @@ export struct ControllerPanel {
     Column({ space: 10 }) {
       Divider().color(LINE).margin({ bottom: 10 })
       Text('常用设备').fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
-      ForEach(this.bookmarks.filter((item: PeerBookmark) => !this.unattended || item.method !== CtrlMethod.Lan)
-        .slice(0, 6), (item: PeerBookmark) => {
+      ForEach(this.bookmarks.slice(0, 6), (item: PeerBookmark) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
             Image($r('app.media.ic_nav_control')).width(22).height(22).colorFilter(iconTint(BODY))
@@ -713,10 +967,10 @@ export struct ControllerPanel {
 
   @Builder
   Setup() {
-    Column({ space: this.tiny ? 6 : (this.short ? 14 : 32) }) {
+    Column({ space: this.tiny ? 6 : (this.short ? 12 : 32) }) {
       if (this.unattended) { this.ControllerIdentity() }
       else { this.homeHeader() }
-      Column({ space: this.tiny ? 7 : (this.short ? 10 : 16) }) {
+      Column({ space: this.tiny ? 6 : (this.short ? 8 : 16) }) {
         Row({ space: 8 }) {
           Text('控制远端').fontSize(this.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
           TextAction({ label: this.showOptions ? '收起设置' : '连接设置', color: this.showOptions ? TEAL : BODY,
@@ -731,9 +985,7 @@ export struct ControllerPanel {
         if (this.tip) { Notice({ text: this.tip, error: this.error }) }
         this.Actions()
       }.width('100%').alignItems(HorizontalAlign.Start)
-      if (this.bookmarks.some((item: PeerBookmark) => !this.unattended || item.method !== CtrlMethod.Lan)) {
-        this.Favorites()
-      }
+      if (this.bookmarks.length > 0) { this.Favorites() }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
@@ -897,9 +1149,12 @@ export struct ControllerPanel {
       DetailRow({ label: '安全状态', value: this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion : '未加密明文', compact: true })
       DetailRow({ label: '远端分辨率', value: this.state.width + ' × ' + this.state.height, compact: true })
       DetailRow({ label: '当前解码器', value: codecLabel(this.state.codec, this.state.decoder), compact: true })
-      DetailRow({ label: '显示帧率 / 码率', value: this.fps + ' fps · ' + this.rate + ' Mbps', compact: true })
+      DetailRow({ label: '渲染路径', value: this.state.renderPath === 1 ?
+        (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') : 'PixelMap', compact: true })
+      DetailRow({ label: '解码帧率 / 提交帧率', value: this.decFps + ' / ' + this.submitFps + ' fps', compact: true })
+      DetailRow({ label: '视频码率', value: this.rate + ' Mbps', compact: true })
       DetailRow({ label: '网络往返时延', value: this.state.rttMs >= 0 ? this.state.rttMs + ' ms' : '等待探测', compact: true })
-      DetailRow({ label: '收帧 / 解码 / 丢弃', value: this.state.rx + ' / ' + this.state.dec + ' / ' + this.state.dropped, compact: true })
+      DetailRow({ label: '收帧 / 解码 / 提交 / 丢弃', value: this.state.rx + ' / ' + this.state.dec + ' / ' + this.state.uiSubmitted + ' / ' + this.state.dropped, compact: true })
       DetailRow({ label: '解码错误 / 已发输入', value: this.state.decError + ' / ' + this.state.tx, compact: true })
       DetailRow({ label: '累计接收视频量', value: (this.state.bytes / 1048576).toFixed(2) + ' MiB', compact: true })
     }.width('100%').padding(14).backgroundColor(PAPER).borderRadius(12)
@@ -920,31 +1175,59 @@ export struct ControllerPanel {
         }.width('100%').constraintSize({ maxHeight: '44%' }).scrollBar(BarState.Auto)
       }
       Column() {
-        if (this.frameMap !== undefined) {
+        if (this.shouldUseSurface()) {
+          XComponent({
+            type: XComponentType.SURFACE,
+            controller: this.surfaceController
+          })
+            .id('ctrl-viewport')
+            .width(this.surfaceDrawW > 0 ? this.surfaceDrawW : '100%')
+            .height(this.surfaceDrawH > 0 ? this.surfaceDrawH : '100%')
+            .focusable(true)
+            .focusOnTouch(true)
+            .onLoad(() => { this.handleSurfaceLoad() })
+            .onAreaChange((_old: Area, area: Area) => {
+              if (!this.sessionFocused && Number(area.width) > 0 && Number(area.height) > 0) {
+                this.sessionFocused = true
+                if (this.tool === SessionTool.None && !this.textFocused) { this.focusViewport() }
+              }
+            })
+            .onBlur(() => { this.releaseButtons() })
+            .onKeyEvent((ev: KeyEvent) => { this.handleVideoKey(ev) })
+        } else if (this.frameMap !== undefined) {
           Image(this.frameMap)
+            .id('ctrl-viewport')
             .width('100%')
             .height('100%')
             .objectFit(ImageFit.Contain)
+            .draggable(false)
+            .focusable(true)
+            .focusOnTouch(true)
+            .onAreaChange((_old: Area, area: Area) => {
+              // Focus the mounted image once, without stealing focus from an open tool.
+              if (!this.sessionFocused && Number(area.width) > 0 && Number(area.height) > 0) {
+                this.sessionFocused = true
+                if (this.tool === SessionTool.None && !this.textFocused) { this.focusViewport() }
+              }
+            })
+            .onBlur(() => { this.releaseButtons() })
+            .onKeyEvent((ev: KeyEvent) => { this.handleVideoKey(ev) })
         } else {
           Text('等待远端首帧画面…').fontSize(16).fontColor('#9DB6C5')
         }
       }
-      .id('ctrl-viewport')
       .width('100%')
       .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
       .backgroundColor('#0F1E2B')
-      .focusable(true)
-      .focusOnTouch(true)
       .onAreaChange((_old: Area, area: Area) => {
         this.viewportW = Number(area.width)
         this.viewportH = Number(area.height)
+        this.updateSurfaceLayout()
       })
-      .onBlur(() => { this.releaseButtons() })
       .onMouse((ev: MouseEvent) => { this.handleMouse(ev) })
       .onAxisEvent((ev: AxisEvent) => { this.handleAxis(ev) })
-      .onKeyEvent((ev: KeyEvent) => { this.handleVideoKey(ev) })
     }.width('100%').layoutWeight(1)
   }
 
@@ -959,7 +1242,7 @@ export struct ControllerPanel {
             else { this.ConnectingCard() }
           }.width('100%').constraintSize({ maxWidth: this.unattended ? 700 : CONTENT_WIDTH })
             .padding({ left: this.short || !this.inlineFields ? 16 : 32, right: this.short || !this.inlineFields ? 16 : 32,
-              top: this.tiny ? 8 : (this.short ? 14 : 32), bottom: this.short ? 12 : 28 })
+              top: this.tiny ? 6 : (this.short ? 12 : 32), bottom: this.tiny ? 6 : (this.short ? 8 : 28) })
         }.width('100%').layoutWeight(1).align(this.state.phase === CtrlPhase.Idle ? Alignment.Top : Alignment.Center)
           .scrollBar(BarState.Auto)
       }

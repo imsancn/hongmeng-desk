@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 pub use crate::transport::{MAX_FRAME, MAX_TEXT};
-use crate::{crypto, input::Input, network::Mode, unattended::Lease};
+use crate::{crypto, input::Input, network::Mode, perf::PerfHist, unattended::Lease};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 use std::{
@@ -144,6 +144,20 @@ pub struct Frame {
     pub data: Bytes,
     pub key: bool,
     pub pts: i64,
+    pub enqueued_at: Instant,
+}
+
+#[derive(Default)]
+pub struct HostPerf {
+    pub epoch: u32,
+    pub tx_admitted: u64,
+    pub tx_rejected: u64,
+    pub tx_ok: u64,
+    pub tx_bytes: u64,
+    pub write_error: u64,
+    pub unauthorized_tx: u64,
+    pub tx_queue_hist: PerfHist,
+    pub write_hist: PerfHist,
 }
 
 // Wire policy can only remove a local choice. Removing a peer restriction
@@ -185,6 +199,7 @@ pub struct State {
     pub show_remote_cursor: bool,
     pub pongs: VecDeque<crate::wire::message::TestDelay>,
     pub socket: Option<TcpStream>,
+    pub perf: HostPerf,
 }
 
 impl State {
@@ -244,7 +259,11 @@ impl State {
             && self
                 .lease
                 .as_ref()
-                .is_none_or(|a| a.input_allowed && self.encrypted && self.lease_active())
+                .is_none_or(|a| {
+                    a.input_allowed
+                        && (!a.require_encrypted || self.encrypted)
+                        && self.lease_active()
+                })
             && self.input_limit == Restriction::None
             && self.os_capture
             && self.sent > 0
@@ -372,6 +391,7 @@ impl Host {
                 show_remote_cursor: false,
                 pongs: VecDeque::new(),
                 socket: None,
+                perf: HostPerf::default(),
             }),
             tx_cv: Condvar::new(),
             input_cv: Condvar::new(),
@@ -449,18 +469,21 @@ impl Host {
                 }
                 return false;
             }
+            let enc_ok = !self.mode.encrypted() || s.encrypted;
             if !s.os_capture
                 || !matches!(s.phase, Phase::Capturing | Phase::Sharing)
                 || (s.lease.is_some()
-                    && (!s.lease_active() || !s.encrypted || s.peer_id.is_empty()))
+                    && (!s.lease_active() || !enc_ok || s.peer_id.is_empty()))
                 || codec != s.codec
                 || s.remaining().is_zero()
             {
+                s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
                 return false;
             }
             if data.is_empty() || data.len() > MAX_FRAME {
                 s.request_key();
                 s.dropped += 1;
+                s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
                 return false;
             }
             if s.frames.len() >= MAX_QUEUE {
@@ -468,13 +491,16 @@ impl Host {
             }
             if !key && s.key_needed {
                 s.dropped += 1;
+                s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
                 return false;
             }
             s.frames.push_back(Frame {
                 data: Bytes::copy_from_slice(data),
                 key,
                 pts,
+                enqueued_at: Instant::now(),
             });
+            s.perf.tx_admitted = s.perf.tx_admitted.saturating_add(1);
             s.key_needed = false;
             if s.phase == Phase::Capturing {
                 s.transition(Phase::Sharing);

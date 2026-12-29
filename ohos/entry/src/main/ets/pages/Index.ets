@@ -111,34 +111,48 @@ struct Index {
         Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(TEAL))
         Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
       }
-    }.height(38).borderRadius(9).backgroundColor(PAPER)
+    }.height(this.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
       .margin({ top: this.short || this.narrow ? 0 : 12 })
       .padding({ left: 14, right: 14 }).accessibilityText('共享本机')
       .onClick(() => { this.open(DeskPage.Share) })
   }
 
   @Builder
+  RefreshAddress() {
+    Button({ type: ButtonType.Normal }) {
+      Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(BODY))
+    }.width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
+      .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
+  }
+
+  @Builder
   LocalDevice() {
     Row({ space: 12 }) {
-      Column({ space: this.short ? 0 : 4 }) {
-        Row({ space: 5 }) {
+      if (this.tiny) {
+        Row({ space: 6 }) {
           Text('本机 IP').fontSize(14).fontColor(BODY)
-          Button({ type: ButtonType.Normal }) {
-            Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(BODY))
-          }.width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
-            .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
-        }
-        Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
-          .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.short || this.narrow ? 21 : 30) : 18)
-        if (!this.short && !this.narrow) { this.ShareButton() }
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+          Text(this.localIp || '暂无地址').fontWeight(FontWeight.Bold).fontColor(INK)
+            .maxLines(1).minFontSize(13).maxFontSize(17).layoutWeight(1)
+          this.RefreshAddress()
+        }.layoutWeight(1)
+      } else {
+        Column({ space: this.short ? 0 : 4 }) {
+          Row({ space: 5 }) {
+            Text('本机 IP').fontSize(14).fontColor(BODY)
+            this.RefreshAddress()
+          }
+          Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
+            .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.short || this.narrow ? 21 : 30) : 18)
+          if (!this.short && !this.narrow) { this.ShareButton() }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }
       if (this.short || this.narrow) { this.ShareButton() }
       if (!this.narrow && !this.tiny) {
         Image($r('app.media.local_devices')).width(this.short ? '32%' : '44%')
           .height(this.short ? 76 : 152).objectFit(ImageFit.Contain).accessibilityLevel('no')
       }
     }.width('100%').padding({ left: this.short || this.narrow ? 16 : 30, right: this.short || this.narrow ? 14 : 26,
-      top: this.short ? 8 : 16, bottom: this.short ? 8 : 16 })
+      top: this.tiny ? 5 : (this.short ? 8 : 16), bottom: this.tiny ? 5 : (this.short ? 8 : 16) })
       .borderRadius(this.short ? 12 : 18).linearGradient({ angle: 110, colors: [['#EFFAF7', 0], ['#D8F4EC', 1]] })
   }
 

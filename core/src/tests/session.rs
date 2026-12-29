@@ -130,6 +130,50 @@ fn dropping_dependent_frames_requires_another_keyframe() {
 }
 
 #[test]
+fn host_perf_snapshot_v1_validates_abi_and_counts_post_write() {
+    use crate::{
+        ffi::{hm_perf_snapshot, HostPerfSnapshotV1},
+        perf::PERF_SNAPSHOT_VERSION,
+    };
+    let mut bad = HostPerfSnapshotV1 {
+        version: 99,
+        struct_size: std::mem::size_of::<HostPerfSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(!unsafe { hm_perf_snapshot(&mut bad, false) });
+    bad.version = PERF_SNAPSHOT_VERSION;
+    bad.struct_size = 4;
+    assert!(!unsafe { hm_perf_snapshot(&mut bad, false) });
+    assert!(!unsafe { hm_perf_snapshot(std::ptr::null_mut(), false) });
+
+    let mut ok = HostPerfSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<HostPerfSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { hm_perf_snapshot(&mut ok, true) });
+    assert_eq!(ok.tx_ok, 0);
+    assert_eq!(ok.unauthorized_tx, 0);
+
+    // Verify submit counts admitted vs rejected accurately before network write.
+    let h = host(false);
+    assert!(!h.submit(Codec::Vp8, &[1], 0, true)); // not approved
+    assert_eq!(h.lock().perf.tx_rejected, 1);
+    assert_eq!(h.lock().perf.tx_admitted, 0);
+    assert_eq!(h.lock().perf.tx_ok, 0);
+    {
+        let mut s = h.lock();
+        s.transition(Phase::Pending);
+        s.codec = Codec::Vp8;
+    }
+    assert!(h.approve());
+    h.capture_started();
+    assert!(h.submit(Codec::Vp8, &[1, 2, 3], 1, true));
+    assert_eq!(h.lock().perf.tx_admitted, 1);
+    assert_eq!(h.lock().perf.tx_ok, 0); // still queued, not written yet
+}
+
+#[test]
 fn input_is_opt_in_bounded_and_can_release_an_outside_drag() {
     let mut input = Input::default();
     let mouse = |mask, x, y| m::MouseEvent {

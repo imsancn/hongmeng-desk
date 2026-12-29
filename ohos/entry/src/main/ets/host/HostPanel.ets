@@ -4,7 +4,7 @@ import { pasteboard } from '@kit.BasicServicesKit'
 import { host as native, HostStatus } from 'libentry.so'
 import { AddressBook, Contact, LinkMode as Method, METHODS, OpenRequest, ServerProfile } from '../shared/DeskStore'
 import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
-import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, ENCRYPTED_LINKS, screenActive,
+import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
 import { INK, BODY, MUTED, PAPER, WASH, TEAL, SOFT, RED, LINE, iconTint } from '../shared/Colors'
 import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, TextAction } from '../shared/UiParts'
@@ -26,7 +26,7 @@ export struct HostPanel {
   @State private confirmedLan: boolean = false
   @State private profile: ServerProfile = new ServerProfile()
   @State private editingServer: boolean = false
-  @State private showVideo: boolean = false
+  @State private showSettings: boolean = false
   @State private showDetails: boolean = false
   @State private servers: ServerProfile[] = []
   @State private contacts: Contact[] = []
@@ -58,7 +58,6 @@ export struct HostPanel {
 
   aboutToAppear(): void {
     this.reloadIps()
-    if (this.unattended) { this.method = Method.Pinned }
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       this.filesDir = ctx.filesDir
@@ -93,7 +92,7 @@ export struct HostPanel {
   private updateLease(next: HostStatus): void {
     if (next.denied > this.state.denied) { this.logEvent('验证失败，累计 ' + next.denied + ' 次') }
     if (next.sessions > this.state.sessions) {
-      this.logEvent('加密接入，第 ' + next.sessions + ' 次')
+      this.logEvent((next.encrypted === 1 ? '加密接入，第 ' : '局域网接入，第 ') + next.sessions + ' 次')
     }
     if (next.phase === Phase.Reconnecting && this.state.phase === Phase.Sharing) {
       this.logEvent('主控离线，等待重连')
@@ -109,7 +108,10 @@ export struct HostPanel {
     this.ips = native.addresses()
     this.confirmedLan = false
     if (this.ips.indexOf(this.ip) < 0) { this.ip = this.ips.length > 0 ? this.ips[0] : '' }
-    if (!this.ip) { this.editingAddress = true }
+    if (!this.ip) {
+      this.editingAddress = true
+      if (this.unattended) { this.showSettings = true }
+    }
   }
 
   private notify(message: string, bad: boolean = false): void {
@@ -135,7 +137,7 @@ export struct HostPanel {
     if (this.state.phase !== Phase.Idle) { return }
     if (this.unattended) {
       this.targetId = this.targetId.trim().replace(/ /g, '')
-      if (this.method === Method.Lan || !/^[a-zA-Z0-9_-]{1,32}$/.test(this.targetId)) {
+      if (!/^[a-zA-Z0-9_-]{1,32}$/.test(this.targetId)) {
         this.notify(reason(21), true); return
       }
       if (!screenActive()) { this.notify('无法确认当前亮屏状态，请点亮屏幕后重试。', true); return }
@@ -145,12 +147,14 @@ export struct HostPanel {
     }
     if (this.method !== Method.Relay && (!this.ip.trim() || !/^[0-9]{4,5}$/.test(this.port))) {
       this.editingAddress = true
+      if (this.unattended) { this.showSettings = true }
       this.notify(reason(1), true); return
     }
     if (this.method === Method.Relay) {
       const status = native.validateServer(this.address(), this.profile.hbbr.trim(), this.profile.key.trim())
       if (status !== 0) {
         this.editingServer = true
+        if (this.unattended) { this.showSettings = true }
         this.notify(this.configError(status), true)
         return
       }
@@ -162,7 +166,10 @@ export struct HostPanel {
     const rc = native.begin(this.method, this.address(), this.profile.hbbr.trim(), this.profile.key.trim(), this.filesDir, this.encoder,
       this.unattended ? this.targetId : '', this.unattended ? DURATIONS[this.durationIndex] : 0)
     if (rc !== 0) {
-      if (rc === 1 && this.method !== Method.Relay) { this.editingAddress = true }
+      if (rc === 1 && this.method !== Method.Relay) {
+        this.editingAddress = true
+        if (this.unattended) { this.showSettings = true }
+      }
       this.notify(this.configError(rc), true)
       return
     }
@@ -173,7 +180,7 @@ export struct HostPanel {
     this.rate = '—'
     this.showDetails = false
     this.editingAddress = false
-    this.showVideo = false
+    this.showSettings = false
     this.editingServer = false
     this.onSession(true)
     this.deviceId = native.text(Field.DeviceId)
@@ -335,7 +342,7 @@ export struct HostPanel {
   }
 
   private setMode(index: number): void {
-    if (this.state.phase !== Phase.Idle || (this.unattended && index === Method.Lan)) { return }
+    if (this.state.phase !== Phase.Idle) { return }
     this.method = index
     this.confirmedLan = false
     this.editingServer = index === Method.Relay && !this.profile.hbbs
@@ -401,8 +408,10 @@ export struct HostPanel {
 
   @Builder
   LeaseForm() {
-    DeskField({ label: '允许接入的主控 ID', value: this.targetId, hint: '请输入对方的主控 ID', limit: 32,
-      onEdit: (v: string) => { this.targetId = v } })
+    DeskField({ label: '允许接入的主控 ID', value: this.targetId,
+      hint: this.method === Method.Lan ? '原版 RustDesk 主界面 ID 或 HMDesk 主控 ID' :
+        (this.method === Method.Pinned ? 'HMDesk 主控端显示的 ctrl-… ID' : '对方 RustDesk ID 或 HMDesk 主控 ID'),
+      limit: 32, onEdit: (v: string) => { this.targetId = v } })
     if (this.contacts.length > 0) {
       Scroll() {
         Row({ space: 6 }) {
@@ -414,44 +423,70 @@ export struct HostPanel {
         }
       }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Auto)
     }
-    Text('值守时长').fontSize(14).fontColor(BODY)
-    ChoiceBar({ labels: DURATION_NAMES, selected: this.durationIndex,
-      onSelect: (index: number) => { this.durationIndex = index } })
+    Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column,
+      alignItems: this.wide ? ItemAlign.Center : ItemAlign.Start, justifyContent: FlexAlign.SpaceBetween }) {
+      Text('值守时长').fontSize(14).fontColor(BODY)
+      Column() {
+        ChoiceBar({ labels: DURATION_NAMES, selected: this.durationIndex,
+          onSelect: (index: number) => { this.durationIndex = index } })
+      }.width(this.wide ? '84%' : '100%').margin({ top: this.wide ? 0 : 6 })
+    }.width('100%')
+    PanelNote({ text: '请先核实对方身份。授权后，指定主控可在时限内多次接入。' })
   }
 
   @Builder
   Setup() {
-    Column({ space: this.short ? 10 : 16 }) {
+    Column({ space: this.short ? (this.unattended ? 6 : 10) : 16 }) {
       Row({ space: 8 }) {
-        PanelHeading({ text: this.unattended ? '本机值守' : '共享本机' })
-        Blank()
-        TextAction({ label: this.showVideo ? '收起设置' : '视频设置', color: this.showVideo ? TEAL : BODY,
-          icon: $r('app.media.ic_diagnostics'), onPress: () => { this.showVideo = !this.showVideo } })
+        if (this.unattended) {
+          Text(this.showSettings ? '连接方式' : METHODS[this.method])
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
+          if (!this.showSettings) {
+            Text(this.method !== Method.Relay && !this.ip ? '请设置本机 IP' : (this.address() || '请设置服务器'))
+              .fontSize(15).fontColor(BODY).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          } else { Blank() }
+        } else {
+          PanelHeading({ text: '共享本机' })
+          Blank()
+        }
+        TextAction({ label: this.showSettings ? '收起设置' : (this.unattended ? '连接设置' : '视频设置'),
+          color: this.showSettings ? TEAL : BODY, icon: $r('app.media.ic_diagnostics'),
+          onPress: () => { this.showSettings = !this.showSettings } })
       }.width('100%')
-      if (this.unattended) {
-        PanelNote({ text: '本机授权后，指定主控可在时限内多次接入。请先核对对方身份。' })
-        ChoiceBar({ labels: ENCRYPTED_LINKS, selected: this.method - 1,
-          onSelect: (index: number) => { this.setMode(index + 1) } })
-      } else {
+      if (!this.unattended) {
         PanelNote({ text: '一次性连接码有效期为 5 分钟。对方接入时，还需要你在本机确认。' })
+      }
+      if (!this.unattended || this.showSettings) {
         ChoiceBar({ labels: METHODS, selected: this.method, onSelect: (index: number) => { this.setMode(index) } })
       }
-      if (this.showVideo) {
+      if (this.unattended && this.showSettings) {
+        PanelNote({ text: this.method === Method.Lan ?
+          '原版 Windows RustDesk 可用本机 IP、端口和 8 位访问码接入。仅限可信局域网，画面未加密。' :
+          (this.method === Method.Pinned ? '仅支持 HMDesk 加密直连，无需服务器。' :
+            '原版 RustDesk 和 HMDesk 可通过自建服务器使用设备 ID 加密连接。') })
+      }
+      if (this.showSettings) {
         Text('视频编码').fontSize(14).fontColor(BODY)
         ChoiceBar({ labels: this.unattended ? STANDBY_ENCODERS : ENCODERS, selected: this.encoder,
           onSelect: (index: number) => { this.encoder = index } })
         PanelNote({ text: this.unattended ? '值守期间编码固定。对方不支持 H.264 时，请选择「仅 VP8」。' :
           '自动模式优先使用 H.264 硬件编码。对方没有画面时，可尝试软件 H.264 或 VP8。' })
       }
-      if (this.method === Method.Relay) {
+      if (this.unattended && !this.showSettings) {
+        if (this.method === Method.Lan) {
+          LanConfirmation({ accepted: $confirmedLan, dense: this.short })
+        }
+      } else if (this.method === Method.Relay) {
         ServerSettings({ profile: $profile, profiles: $servers, expanded: $editingServer, book: this.book,
           onSelect: () => { this.notify('') } })
       } else {
         this.LanForm()
       }
       if (this.unattended) { this.LeaseForm() }
-      MainAction({ label: this.unattended ? '准备无人值守' : '生成一次性连接码',
-        ready: this.unattended ? this.targetId.trim().length > 0 : this.method !== Method.Lan || this.confirmedLan,
+      MainAction({ label: this.unattended ? '准备无人值守' : '生成一次性连接码', dense: this.unattended && this.short,
+        ready: this.unattended ? (this.targetId.trim().length > 0 && (this.method !== Method.Lan || this.confirmedLan)) :
+          this.method !== Method.Lan || this.confirmedLan,
         onPress: () => { this.begin() } })
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -459,22 +494,32 @@ export struct HostPanel {
   @Builder
   LeaseCode() {
     PanelHeading({ text: '请先记下访问码' })
-    DetailRow({ label: '本机设备 ID', value: this.deviceId })
-    if (this.method === Method.Pinned) {
+    if (this.method !== Method.Lan) {
+      DetailRow({ label: '本机设备 ID', value: this.deviceId })
+    }
+    if (this.method !== Method.Relay) {
       DetailRow({ label: '本机地址', value: this.address() })
+    }
+    if (this.method === Method.Pinned) {
       Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
       Button('复制本机公钥').fontSize(14).backgroundColor(SOFT).fontColor(TEAL)
         .onClick(() => { this.copy(this.publicKey) })
     }
     Column({ space: 8 }) {
-      Text('本次访问码 · 20 位').fontSize(14).fontColor('#B7D3E1')
-      Text(this.password).fontFamily('monospace').fontWeight(FontWeight.Bold).fontSize(this.wide ? 24 : 18)
-        .fontColor('#79E6C7').wordBreak(WordBreak.BREAK_ALL)
-      Text('仅在此页显示，进入下一步后无法找回。').fontSize(13).fontColor(PAPER).lineHeight(20)
+      Text('本次访问码 · 8 位').fontSize(14).fontColor('#B7D3E1')
+      Row({ space: 10 }) {
+        Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
+          .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor('#79E6C7').layoutWeight(1)
+        Button('复制访问码').fontSize(13).height(34).backgroundColor('#285068').fontColor(PAPER)
+          .onClick(() => { this.copy(this.password) })
+      }.width('100%')
+      Text('输入时无需空格。仅在此页显示，进入下一步后无法找回。').fontSize(13).fontColor(PAPER).lineHeight(20)
     }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor(INK)
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '有效时长', value: DURATION_NAMES[this.durationIndex] })
-    PanelNote({ text: '主控连接本机时，在密码框输入上方访问码。请通过可信渠道传递，不要在被控电脑上保存。' })
+    PanelNote({ text: this.method === Method.Lan ?
+      '原版 RustDesk 直接连接上方本机地址，在密码框输入 8 位访问码即可（未加密，仅限可信局域网）。' :
+      '主控连接本机时，在密码框输入上方访问码。请通过可信渠道传递，不要在被控电脑上保存。' })
     Row({ space: 8 }) {
       Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.acknowledged).selectedColor(TEAL).width(20).height(20)
         .onChange((value: boolean) => { this.acknowledged = value })
@@ -512,9 +557,13 @@ export struct HostPanel {
       this.Peer()
       PanelNote({ text: '当前正在共享整个主屏。主控断开后将恢复待机。若要终止后续访问，请点击顶部「结束值守」。' })
     } else if (this.state.phase === Phase.Waiting) {
-      PanelNote({ text: '已准备好接收加密连接。系统采屏持续运行，未连接时不传送画面。' })
+      PanelNote({ text: this.method === Method.Lan ?
+        '已准备好接收局域网连接（未加密）。系统采屏持续运行，未连接时不传送画面。' :
+        '已准备好接收加密连接。系统采屏持续运行，未连接时不传送画面。' })
     } else if (this.state.phase === Phase.Authenticating) {
-      PanelNote({ text: '正在验证加密通道、主控 ID 和访问码，尚未发送画面。' })
+      PanelNote({ text: this.method === Method.Lan ?
+        '正在验证主控 ID 和访问码，尚未发送画面。' :
+        '正在验证加密通道、主控 ID 和访问码，尚未发送画面。' })
     } else if (this.state.phase === Phase.Capturing) {
       PanelNote({ text: '已通过验证，正在准备最新的主屏画面。' })
     } else if (this.state.phase === Phase.Reconnecting) {
@@ -522,8 +571,8 @@ export struct HostPanel {
     } else {
       PanelNote({ text: '正在准备接收连接，请确认状态变为「无人值守中」后再离开。' })
     }
-    DetailRow({ label: '本机设备 ID', value: this.deviceId })
-    if (this.method === Method.Pinned) { DetailRow({ label: '本机地址', value: this.address() }) }
+    if (this.method !== Method.Lan) { DetailRow({ label: '本机设备 ID', value: this.deviceId }) }
+    if (this.method !== Method.Relay) { DetailRow({ label: '本机地址', value: this.address() }) }
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '授权剩余', value: timeLeft(this.state.leaseSeconds) })
     DetailRow({ label: '键鼠权限', value: this.state.pregranted === 1 ?

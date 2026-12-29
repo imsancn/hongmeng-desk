@@ -8,6 +8,10 @@ export const DURATION_NAMES: string[] = ['30 分钟', '2 小时', '8 小时']
 export const STANDBY_ENCODERS: string[] = ['硬编优先', '软件 H.264', '仅 VP8']
 export const ENCRYPTED_LINKS: string[] = ['公钥直连', '自建中继']
 
+export function formatAccessCode(code: string): string {
+  return code.length === 8 ? code.slice(0, 4) + ' ' + code.slice(4) : code
+}
+
 export function stageTitle(s: HostStatus): string {
   switch (s.phase) {
     case Phase.Registering: return '正在连接服务'

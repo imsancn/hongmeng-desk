@@ -73,6 +73,24 @@ export interface CtrlStatus {
   frameSeq: number
   previewW: number
   previewH: number
+  generation: number
+  published: number
+  decSkipped: number
+  decOverwritten: number
+  uiSubmitted: number
+  renderPath: number
+  lowLatency: number
+  streamW: number
+  streamH: number
+}
+export interface FrameSnapshot {
+  generation: number
+  seq: number
+  width: number
+  height: number
+  previewW: number
+  previewH: number
+  rgba: ArrayBuffer
 }
 export interface ControllerApi {
   readonly validateServer: (hbbs: string, hbbr: string, publicKey: string) => number;
@@ -93,6 +111,11 @@ export interface ControllerApi {
   readonly status: () => CtrlStatus;
   readonly text: (field: number) => string;
   readonly readFrame: (reuse?: ArrayBuffer) => ArrayBuffer | undefined;
+  readonly readFrameSnapshot: (afterGeneration: number, afterSeq: number, reuse?: ArrayBuffer) => FrameSnapshot | undefined;
+  readonly reportUiSubmit: (ok: boolean) => void;
+  readonly setRenderSurface: (surfaceId: string, width: number, height: number) => boolean;
+  readonly clearRenderSurface: () => void;
+  readonly setRenderPath: (path: number) => boolean;
   readonly refresh: () => void;
   readonly setOptions: (readOnly: boolean, clipEnabled: boolean) => boolean;
   readonly sendClipboard: (text: string) => boolean;

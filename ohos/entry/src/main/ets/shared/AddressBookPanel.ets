@@ -91,6 +91,7 @@ export struct AddressBookPanel {
       }
       if (list.length >= 40) { this.notify('通讯录已满，请先移除联系人。', true); return }
       list.unshift(entry)
+      this.getUIContext().getFocusController().clearFocus()
     }
     try {
       await this.book.saveContacts(list)

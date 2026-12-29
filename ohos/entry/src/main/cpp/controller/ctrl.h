@@ -53,4 +53,28 @@ bool ctrl_send_mouse(int32_t evt_type, int32_t buttons, int32_t x, int32_t y, ui
 bool ctrl_send_key_chr(uint32_t chr, bool down, uint32_t mod_mask);
 bool ctrl_send_key_control(int32_t control_key, bool down, uint32_t mod_mask);
 bool ctrl_send_text(const uint8_t* utf8, size_t len);
+
+struct CtrlPerfSnapshotV1 {
+    uint32_t version;
+    uint32_t struct_size;
+    uint32_t queue_frames;
+    uint32_t pad;
+    uint64_t rx_in;
+    uint64_t rx_bytes;
+    uint64_t rx_accepted;
+    uint64_t queued_bytes;
+    uint64_t oldest_us;
+    uint64_t drop_expired;
+    uint64_t wait_key_drop;
+    uint64_t refresh_wanted;
+    uint64_t refresh_queued;
+    uint64_t refresh_rejected;
+    uint64_t refresh_written;
+    uint32_t rx_queue_hist[215];
+};
+bool ctrl_perf_snapshot(CtrlPerfSnapshotV1* out, bool reset_hist);
 }
+
+static_assert(sizeof(CtrlPerfSnapshotV1) == 104 + 215 * sizeof(uint32_t) + 4 &&
+              offsetof(CtrlPerfSnapshotV1, rx_in) == 16 &&
+              offsetof(CtrlPerfSnapshotV1, rx_queue_hist) == 104);

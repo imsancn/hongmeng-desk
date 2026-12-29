@@ -4,10 +4,12 @@
 #include "../shared/role_api.h"
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <array>
 #include <cstring>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace {
 hm::Desktop desktop;
@@ -42,28 +44,61 @@ bool readString(napi_env env, napi_value value, std::string& text, size_t limit)
            written == size && text.find('\0') == std::string::npos;
 }
 
+bool isVirtualIfName(const char* name) {
+    if (!name || !name[0])
+        return true;
+    static constexpr const char* kPrefixes[] = {
+        "docker", "br-", "veth", "virbr", "cni", "flannel", "podman", "kube",
+        "tun",    "tap", "wg",   "utun",  "tailscale", "dummy", "lo",
+    };
+    for (const char* prefix : kPrefixes) {
+        if (std::strncmp(name, prefix, std::strlen(prefix)) == 0)
+            return true;
+    }
+    return false;
+}
+
+int privateIpRank(uint32_t ip) {
+    if ((ip >> 16) == 0xc0a8)
+        return 0; // 192.168.0.0/16
+    if ((ip >> 24) == 10)
+        return 1; // 10.0.0.0/8
+    return 2;     // 172.16.0.0/12
+}
+
 napi_value Addresses(napi_env env, napi_callback_info) {
-    std::set<std::string> ips;
+    std::set<std::pair<int, std::string>> preferred;
+    std::set<std::pair<int, std::string>> fallback;
     ifaddrs* list = nullptr;
     if (!getifaddrs(&list)) {
         for (const ifaddrs* i = list; i; i = i->ifa_next) {
             if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET)
+                continue;
+            if ((i->ifa_flags & IFF_UP) == 0 || (i->ifa_flags & IFF_LOOPBACK) != 0)
                 continue;
             const auto addr = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr;
             const uint32_t ip = ntohl(addr.s_addr);
             if ((ip >> 24) != 10 && (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8)
                 continue;
             char value[INET_ADDRSTRLEN]{};
-            if (inet_ntop(AF_INET, &addr, value, sizeof(value)))
-                ips.emplace(value);
+            if (!inet_ntop(AF_INET, &addr, value, sizeof(value)))
+                continue;
+            const bool running = (i->ifa_flags & IFF_RUNNING) != 0;
+            const bool virt = isVirtualIfName(i->ifa_name);
+            auto entry = std::make_pair(privateIpRank(ip), std::string(value));
+            if (running && !virt)
+                preferred.insert(std::move(entry));
+            else
+                fallback.insert(std::move(entry));
         }
         freeifaddrs(list);
     }
+    const auto& chosen = preferred.empty() ? fallback : preferred;
     napi_value out = nullptr;
-    napi_create_array_with_length(env, ips.size(), &out);
-    uint32_t i = 0;
-    for (const auto& ip : ips)
-        napi_set_element(env, out, i++, string(env, ip.data(), ip.size()));
+    napi_create_array_with_length(env, chosen.size(), &out);
+    uint32_t idx = 0;
+    for (const auto& entry : chosen)
+        napi_set_element(env, out, idx++, string(env, entry.second.data(), entry.second.size()));
     return out;
 }
 

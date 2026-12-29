@@ -3,8 +3,11 @@
 // Handles Intel UHD 630 VA-API quirks (height=0 on stream change, alignment crop)
 // and supports explicit software decoder selection / automatic HW->SW fallback.
 #pragma once
+#include "../shared/perf_obs.h"
+#include "surface_renderer.h"
 #include <dlfcn.h>
 #include <multimedia/player_framework/native_avbuffer.h>
+#include <multimedia/player_framework/native_avcapability.h>
 #include <multimedia/player_framework/native_avcodec_base.h>
 #include <multimedia/player_framework/native_avcodec_videodecoder.h>
 #include <multimedia/player_framework/native_avformat.h>
@@ -15,6 +18,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -29,46 +33,78 @@ class OhH264Decoder {
         int fmt = AV_PIXEL_FORMAT_NV12;
     };
 
+    struct DecPerf {
+        uint64_t dec_in = 0;
+        uint64_t decoded = 0;
+        uint64_t dec_error = 0;
+        uint64_t dec_out_overwrite = 0;
+        perf::Hist decode_us{};
+    };
+
+    DecPerf takePerfSnapshot(bool resetHist) {
+        std::lock_guard<std::mutex> lock(perfMtx_);
+        DecPerf out = perf_;
+        if (resetHist)
+            perf_.decode_us.reset();
+        return out;
+    }
+
     ~OhH264Decoder() { close(); }
 
+    static constexpr uint64_t kMaxSurfaceErrors = 3;
+
     bool open(int w, int h, bool preferHw = true) {
-        close();
-        if (w < 64 || h < 64 || w > 7680 || h > 4320) {
-            lastError_ = -610;
-            return false;
-        }
-        if (!loadSymbols()) {
-            lastError_ = -611;
-            return false;
-        }
-        configuredW_ = w;
-        configuredH_ = h;
-        const bool triedHw = preferHw;
-        if (preferHw) {
-            if (tryOpenByName("OMX.kaihong.video_decoder.avc", w, h, true)) {
-                return true;
-            }
+        return openInternal(w, h, nullptr, 0, nullptr, preferHw);
+    }
+
+    // Strict Surface-mode open: Configure -> OH_VideoDecoder_SetSurface -> Prepare -> Start.
+    // Retains a shared_ptr lease on surfaceWin until after OH_VideoDecoder_Destroy completes.
+    bool openSurface(int w, int h, std::shared_ptr<hm_ctrl::SurfaceRenderer::WindowHandle> surfaceWin,
+                     uint64_t surfaceGen, const hm_ctrl::SurfaceRenderer* renderer, bool preferHw = true) {
+        if (!surfaceWin || !surfaceWin->window || surfaceGen == 0) {
             close();
+            lastError_ = -614;
+            return false;
         }
-        if (tryOpenByName("OH.Media.Codec.Decoder.Video.AVC", w, h, false)) {
-            return true;
-        }
-        if (triedHw && lastError_ == 0) {
-            lastError_ = -612;
-        }
-        close();
-        return false;
+        return openInternal(w, h, std::move(surfaceWin), surfaceGen, renderer, preferHw);
     }
 
     bool isOpen() const { return opened_; }
     bool isHw() const { return hwActive_; }
+    bool isSurfaceMode() const { return surfaceMode_; }
+    bool isLowLatency() const { return lowLatencyActive_; }
+    bool lowLatencyFallback() const { return lowLatencyFallback_; }
     bool isEos() const { return eos_.load(); }
     bool hasInFlight() const {
         return opened_ && !eos_.load() && pushedCount_.load() > decodedCount_.load();
     }
     int configuredW() const { return configuredW_; }
     int configuredH() const { return configuredH_; }
+    int streamW() const { return outW_.load() > 0 ? outW_.load() : configuredW_; }
+    int streamH() const { return outH_.load() > 0 ? outH_.load() : configuredH_; }
+    uint64_t surfaceGen() const { return surfaceGen_; }
     int lastError() const { return lastError_.load(); }
+    uint64_t decodedTotal() const { return static_cast<uint64_t>(decodedCount_.load()); }
+    uint64_t surfaceRenderedTotal() const { return surfaceRenderedCount_.load(); }
+    uint64_t surfaceSkippedTotal() const { return surfaceSkippedCount_.load(); }
+    uint64_t surfaceErrorTotal() const { return surfaceErrorCount_.load(); }
+    uint64_t overwrittenTotal() {
+        std::lock_guard<std::mutex> lock(perfMtx_);
+        return perf_.dec_out_overwrite;
+    }
+
+    bool needsSurfaceFallback() const {
+        if (!opened_ || !surfaceMode_) {
+            return false;
+        }
+        if (surfaceErrorCount_.load() >= kMaxSurfaceErrors) {
+            return true;
+        }
+        if (surfaceRenderer_ && !surfaceRenderer_->isCurrent(surfaceGen_)) {
+            return true;
+        }
+        return false;
+    }
 
     bool needsSwFallback() const {
         if (!opened_ || !hwActive_) {
@@ -98,6 +134,12 @@ class OhH264Decoder {
             std::unique_lock<std::mutex> lock(inMtx_);
             if (!inCv_.wait_for(lock, std::chrono::milliseconds(500),
                                 [this]() { return closing_.load() || !inputs_.empty(); })) {
+#if HMDESK_PERF_OBS
+                {
+                    std::lock_guard<std::mutex> pl(perfMtx_);
+                    ++perf_.dec_error;
+                }
+#endif
                 lastError_ = -620;
                 return false;
             }
@@ -110,6 +152,12 @@ class OhH264Decoder {
         uint8_t* addr = core_.bufGetAddr(item.buffer);
         const int32_t cap = core_.bufGetCap(item.buffer);
         if (!addr || cap < static_cast<int32_t>(len)) {
+#if HMDESK_PERF_OBS
+            {
+                std::lock_guard<std::mutex> pl(perfMtx_);
+                ++perf_.dec_error;
+            }
+#endif
             lastError_ = -621;
             OH_AVCodecBufferAttr attr{};
             attr.pts = ptsUs;
@@ -126,9 +174,24 @@ class OhH264Decoder {
         core_.bufSetAttr(item.buffer, &attr);
         const OH_AVErrCode rc = vdec_.pushIn(codec_, item.index);
         if (rc != AV_ERR_OK) {
+#if HMDESK_PERF_OBS
+            {
+                std::lock_guard<std::mutex> pl(perfMtx_);
+                ++perf_.dec_error;
+            }
+#endif
             lastError_ = rc;
             return false;
         }
+#if HMDESK_PERF_OBS
+        {
+            const auto pushNow = std::chrono::steady_clock::now();
+            std::lock_guard<std::mutex> pl(perfMtx_);
+            ++perf_.dec_in;
+            ptsRing_[ptsRingPos_ & 31] = {ptsUs, pushNow, true};
+            ++ptsRingPos_;
+        }
+#endif
         if (!firstPushSet_.exchange(true)) {
             const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
@@ -189,6 +252,13 @@ class OhH264Decoder {
             }
             codec_ = nullptr;
         }
+        // Release the window handle ONLY after the decoder has stopped and been destroyed.
+        surfaceHandle_.reset();
+        surfaceRenderer_ = nullptr;
+        surfaceGen_ = 0;
+        surfaceMode_ = false;
+        lowLatencyActive_ = false;
+        lowLatencyFallback_ = false;
         opened_ = false;
         hwActive_ = false;
         {
@@ -213,12 +283,19 @@ class OhH264Decoder {
         OH_AVErrCode (*bufSetAttr)(OH_AVBuffer*, const OH_AVCodecBufferAttr*) = nullptr;
     };
 
+    struct CapApi {
+        OH_AVCapability* (*getByCategory)(const char*, bool, OH_AVCodecCategory) = nullptr;
+        bool (*isFeatureSupported)(OH_AVCapability*, OH_AVCapabilityFeature) = nullptr;
+    };
+
     struct Keys {
         const char* width = nullptr;
         const char* height = nullptr;
         const char* stride = nullptr;
         const char* sliceH = nullptr;
         const char* pixFmt = nullptr;
+        const char* lowLatency = nullptr;
+        const char* avcMime = nullptr;
     };
 
     struct VdecApi {
@@ -226,10 +303,12 @@ class OhH264Decoder {
         OH_AVErrCode (*destroy)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*regCb)(OH_AVCodec*, OH_AVCodecCallback, void*) = nullptr;
         OH_AVErrCode (*configure)(OH_AVCodec*, OH_AVFormat*) = nullptr;
+        OH_AVErrCode (*setSurface)(OH_AVCodec*, OHNativeWindow*) = nullptr;
         OH_AVErrCode (*prepare)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*start)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*stop)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*pushIn)(OH_AVCodec*, uint32_t) = nullptr;
+        OH_AVErrCode (*renderOut)(OH_AVCodec*, uint32_t) = nullptr;
         OH_AVErrCode (*freeOut)(OH_AVCodec*, uint32_t) = nullptr;
     };
 
@@ -264,6 +343,11 @@ class OhH264Decoder {
         keys_.stride = keySym(hCb, "OH_MD_KEY_VIDEO_STRIDE", "stride");
         keys_.sliceH = keySym(hCb, "OH_MD_KEY_VIDEO_SLICE_HEIGHT", "video_slice_height");
         keys_.pixFmt = keySym(hCb, "OH_MD_KEY_PIXEL_FORMAT", "pixel_format");
+        keys_.lowLatency = keySym(hCb, "OH_MD_KEY_VIDEO_ENABLE_LOW_LATENCY", nullptr);
+        keys_.avcMime = keySym(hCb, "OH_AVCODEC_MIMETYPE_VIDEO_AVC", "video/avc");
+
+        sym(hCb, "OH_AVCodec_GetCapabilityByCategory", capApi_.getByCategory);
+        sym(hCb, "OH_AVCapability_IsFeatureSupported", capApi_.isFeatureSupported);
 
         bool ok = true;
         ok = sym(hCore, "OH_AVFormat_Create", core_.fmtCreate) && ok;
@@ -284,17 +368,78 @@ class OhH264Decoder {
         ok = sym(hVdec, "OH_VideoDecoder_Stop", vdec_.stop) && ok;
         ok = sym(hVdec, "OH_VideoDecoder_PushInputBuffer", vdec_.pushIn) && ok;
         ok = sym(hVdec, "OH_VideoDecoder_FreeOutputBuffer", vdec_.freeOut) && ok;
+        // Optional for Buffer mode; strictly required for openSurface().
+        sym(hVdec, "OH_VideoDecoder_SetSurface", vdec_.setSurface);
+        sym(hVdec, "OH_VideoDecoder_RenderOutputBuffer", vdec_.renderOut);
 
         symbolsLoaded_ = ok;
         return ok;
     }
 
-    bool tryOpenByName(const char* name, int w, int h, bool isHw) {
+    bool openInternal(int w, int h, std::shared_ptr<hm_ctrl::SurfaceRenderer::WindowHandle> surfaceWin,
+                      uint64_t surfaceGen, const hm_ctrl::SurfaceRenderer* renderer, bool preferHw) {
+        close();
+        if (w < 64 || h < 64 || w > 7680 || h > 4320) {
+            lastError_ = -610;
+            return false;
+        }
+        if (!loadSymbols()) {
+            lastError_ = -611;
+            return false;
+        }
+        const bool wantSurface = (surfaceWin != nullptr && surfaceWin->window != nullptr);
+        if (wantSurface && (!vdec_.setSurface || !vdec_.renderOut)) {
+            lastError_ = -615;
+            return false;
+        }
+        configuredW_ = w;
+        configuredH_ = h;
+        const bool triedHw = preferHw;
+        if (preferHw) {
+            if (tryOpenByName("OMX.kaihong.video_decoder.avc", w, h, true, surfaceWin, surfaceGen, renderer)) {
+                return true;
+            }
+            close();
+        }
+        if (tryOpenByName("OH.Media.Codec.Decoder.Video.AVC", w, h, false, surfaceWin, surfaceGen, renderer)) {
+            return true;
+        }
+        if (triedHw && lastError_ == 0) {
+            lastError_ = -612;
+        }
+        close();
+        return false;
+    }
+
+    bool decoderSupportsLowLatency([[maybe_unused]] bool isHw) const {
+#if HMDESK_DEC_LOW_LATENCY
+        if (!capApi_.getByCategory || !capApi_.isFeatureSupported || !keys_.lowLatency || !keys_.avcMime) {
+            return false;
+        }
+        // Decoder-only (isEncoder = false). Never enable on encoder.
+        OH_AVCapability* cap =
+            capApi_.getByCategory(keys_.avcMime, false, isHw ? HARDWARE : SOFTWARE);
+        return cap != nullptr && capApi_.isFeatureSupported(cap, VIDEO_LOW_LATENCY);
+#else
+        return false;
+#endif
+    }
+
+    bool tryOpenByName(const char* name, int w, int h, bool isHw,
+                       const std::shared_ptr<hm_ctrl::SurfaceRenderer::WindowHandle>& surfaceWin,
+                       uint64_t surfaceGen, const hm_ctrl::SurfaceRenderer* renderer) {
         codec_ = vdec_.createByName(name);
         if (!codec_) {
             lastError_ = -612;
             return false;
         }
+        const bool surfaceMode = (surfaceWin != nullptr && surfaceWin->window != nullptr);
+        surfaceHandle_ = surfaceMode ? surfaceWin : nullptr;
+        surfaceRenderer_ = surfaceMode ? renderer : nullptr;
+        surfaceGen_ = surfaceMode ? surfaceGen : 0;
+        surfaceMode_ = surfaceMode;
+        lowLatencyActive_ = false;
+        lowLatencyFallback_ = false;
         outW_ = w;
         outH_ = h;
         outStride_ = w;
@@ -304,6 +449,9 @@ class OhH264Decoder {
         closing_ = false;
         pushedCount_ = 0;
         decodedCount_ = 0;
+        surfaceRenderedCount_ = 0;
+        surfaceSkippedCount_ = 0;
+        surfaceErrorCount_ = 0;
         firstPushSet_ = false;
         firstPushMs_ = 0;
 
@@ -313,15 +461,42 @@ class OhH264Decoder {
         OH_AVFormat* fmt = core_.fmtCreate();
         if (!fmt) {
             lastError_ = -613;
+            surfaceHandle_.reset();
+            surfaceRenderer_ = nullptr;
+            surfaceMode_ = false;
             return false;
         }
         core_.fmtSetInt(fmt, keys_.width, w);
         core_.fmtSetInt(fmt, keys_.height, h);
         core_.fmtSetInt(fmt, keys_.pixFmt, AV_PIXEL_FORMAT_NV12);
+        bool triedLowLatency = false;
+        if (decoderSupportsLowLatency(isHw)) {
+            core_.fmtSetInt(fmt, keys_.lowLatency, 1);
+            triedLowLatency = true;
+        }
         if (rc == AV_ERR_OK) {
             rc = vdec_.configure(codec_, fmt);
         }
         core_.fmtDestroy(fmt);
+        // If Configure failed with VIDEO_LOW_LATENCY enabled, retry once WITHOUT the key.
+        if (rc != AV_ERR_OK && triedLowLatency) {
+            lowLatencyFallback_ = true;
+            OH_AVFormat* fallbackFmt = core_.fmtCreate();
+            if (fallbackFmt) {
+                core_.fmtSetInt(fallbackFmt, keys_.width, w);
+                core_.fmtSetInt(fallbackFmt, keys_.height, h);
+                core_.fmtSetInt(fallbackFmt, keys_.pixFmt, AV_PIXEL_FORMAT_NV12);
+                rc = vdec_.configure(codec_, fallbackFmt);
+                core_.fmtDestroy(fallbackFmt);
+            }
+        }
+        if (rc == AV_ERR_OK && triedLowLatency && !lowLatencyFallback_) {
+            lowLatencyActive_ = true;
+        }
+        // Strict Surface order: Configure -> OH_VideoDecoder_SetSurface -> Prepare -> Start.
+        if (rc == AV_ERR_OK && surfaceMode) {
+            rc = vdec_.setSurface(codec_, surfaceHandle_->window);
+        }
         if (rc == AV_ERR_OK) {
             rc = vdec_.prepare(codec_);
         }
@@ -330,6 +505,11 @@ class OhH264Decoder {
         }
         if (rc != AV_ERR_OK) {
             lastError_ = rc;
+            surfaceHandle_.reset();
+            surfaceRenderer_ = nullptr;
+            surfaceGen_ = 0;
+            surfaceMode_ = false;
+            lowLatencyActive_ = false;
             return false;
         }
         opened_ = true;
@@ -340,6 +520,12 @@ class OhH264Decoder {
 
     static void onError(OH_AVCodec*, int32_t code, void* ud) {
         auto* self = static_cast<OhH264Decoder*>(ud);
+#if HMDESK_PERF_OBS
+        {
+            std::lock_guard<std::mutex> pl(self->perfMtx_);
+            ++self->perf_.dec_error;
+        }
+#endif
         self->lastError_.store(code);
         self->inCv_.notify_all();
         self->outCv_.notify_all();
@@ -380,6 +566,67 @@ class OhH264Decoder {
 
     static void onNewOutput(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void* ud) {
         auto* self = static_cast<OhH264Decoder*>(ud);
+        // Early branch for Surface direct render vs CPU Buffer mode.
+        if (self->surfaceMode_) {
+            OH_AVCodecBufferAttr attr{};
+            const bool attrOk = (buffer != nullptr) && (self->core_.bufGetAttr(buffer, &attr) == AV_ERR_OK);
+            const bool isEos = attrOk && (attr.flags & AVCODEC_BUFFER_FLAGS_EOS) != 0;
+            const bool isCodecData = attrOk && (attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA) != 0;
+            const bool staleGen = (self->surfaceRenderer_ != nullptr) &&
+                                  !self->surfaceRenderer_->isCurrent(self->surfaceGen_);
+            const bool activeSurface =
+                (self->surfaceHandle_ != nullptr && self->surfaceHandle_->window != nullptr) &&
+                (self->surfaceErrorCount_.load() < kMaxSurfaceErrors);
+            const auto decision = hm_ctrl::decideSurfaceOutput(
+                buffer != nullptr, attrOk, isEos, isCodecData, self->closing_.load(), staleGen,
+                activeSurface, /*skipOutput=*/false);
+            if (decision.setEos) {
+                self->eos_.store(true);
+            }
+            if (decision.countDecoded) {
+                self->decodedCount_.fetch_add(1);
+#if HMDESK_PERF_OBS
+                {
+                    const auto outNow = std::chrono::steady_clock::now();
+                    std::lock_guard<std::mutex> pl(self->perfMtx_);
+                    ++self->perf_.decoded;
+                    for (auto& slot : self->ptsRing_) {
+                        if (slot.valid && slot.ptsUs == attr.pts) {
+                            const int64_t dUs =
+                                std::chrono::duration_cast<std::chrono::microseconds>(outNow - slot.t)
+                                    .count();
+                            self->perf_.decode_us.record(dUs);
+                            slot.valid = false;
+                            break;
+                        }
+                    }
+                }
+#endif
+            }
+            if (decision.countSkipped) {
+                self->surfaceSkippedCount_.fetch_add(1);
+            }
+            // Dispose of every output index EXACTLY once (Render OR Free, never both).
+            if (decision.action == hm_ctrl::OutputDispose::Render && self->vdec_.renderOut) {
+                const OH_AVErrCode rc = self->vdec_.renderOut(codec, index);
+                if (rc == AV_ERR_OK) {
+                    self->surfaceRenderedCount_.fetch_add(1);
+                } else {
+                    self->surfaceErrorCount_.fetch_add(1);
+                    self->lastError_.store(rc);
+#if HMDESK_PERF_OBS
+                    {
+                        std::lock_guard<std::mutex> pl(self->perfMtx_);
+                        ++self->perf_.dec_error;
+                    }
+#endif
+                }
+            } else {
+                self->vdec_.freeOut(codec, index);
+            }
+            return;
+        }
+
         OH_AVCodecBufferAttr attr{};
         if (buffer && self->core_.bufGetAttr(buffer, &attr) == AV_ERR_OK) {
             if ((attr.flags & AVCODEC_BUFFER_FLAGS_EOS) != 0) {
@@ -400,10 +647,33 @@ class OhH264Decoder {
                     frame.fmt = self->outFmt_.load();
                     frame.data.assign(addr + attr.offset, addr + attr.offset + attr.size);
                     self->decodedCount_.fetch_add(1);
+#if HMDESK_PERF_OBS
+                    {
+                        const auto outNow = std::chrono::steady_clock::now();
+                        std::lock_guard<std::mutex> pl(self->perfMtx_);
+                        ++self->perf_.decoded;
+                        for (auto& slot : self->ptsRing_) {
+                            if (slot.valid && slot.ptsUs == attr.pts) {
+                                const int64_t dUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                                        outNow - slot.t)
+                                                        .count();
+                                self->perf_.decode_us.record(dUs);
+                                slot.valid = false;
+                                break;
+                            }
+                        }
+                    }
+#endif
                     {
                         std::lock_guard<std::mutex> lock(self->outMtx_);
                         if (self->outputs_.size() >= 3) {
                             self->outputs_.pop_front();
+#if HMDESK_PERF_OBS
+                            {
+                                std::lock_guard<std::mutex> pl(self->perfMtx_);
+                                ++self->perf_.dec_out_overwrite;
+                            }
+#endif
                         }
                         self->outputs_.push_back(std::move(frame));
                     }
@@ -416,9 +686,16 @@ class OhH264Decoder {
 
     bool symbolsLoaded_ = false;
     CoreApi core_{};
+    CapApi capApi_{};
     Keys keys_{};
     VdecApi vdec_{};
     OH_AVCodec* codec_ = nullptr;
+    std::shared_ptr<hm_ctrl::SurfaceRenderer::WindowHandle> surfaceHandle_;
+    const hm_ctrl::SurfaceRenderer* surfaceRenderer_ = nullptr;
+    uint64_t surfaceGen_ = 0;
+    bool surfaceMode_ = false;
+    bool lowLatencyActive_ = false;
+    bool lowLatencyFallback_ = false;
     bool opened_ = false;
     bool hwActive_ = false;
     int configuredW_ = 0;
@@ -428,6 +705,9 @@ class OhH264Decoder {
     std::atomic<int> lastError_{0};
     std::atomic<int> pushedCount_{0};
     std::atomic<int> decodedCount_{0};
+    std::atomic<uint64_t> surfaceRenderedCount_{0};
+    std::atomic<uint64_t> surfaceSkippedCount_{0};
+    std::atomic<uint64_t> surfaceErrorCount_{0};
     std::atomic<bool> firstPushSet_{false};
     std::atomic<int64_t> firstPushMs_{0};
     std::atomic<int> outW_{0}, outH_{0}, outStride_{0}, outSliceH_{0}, outFmt_{AV_PIXEL_FORMAT_NV12};
@@ -439,4 +719,16 @@ class OhH264Decoder {
     std::mutex outMtx_;
     std::condition_variable outCv_;
     std::deque<DecodedFrame> outputs_;
+
+    struct PtsEntry {
+        int64_t ptsUs = 0;
+        std::chrono::steady_clock::time_point t{};
+        bool valid = false;
+    };
+    std::mutex perfMtx_;
+    DecPerf perf_{};
+#if HMDESK_PERF_OBS
+    PtsEntry ptsRing_[32]{};
+    size_t ptsRingPos_ = 0;
+#endif
 };

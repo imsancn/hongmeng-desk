@@ -11,12 +11,14 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod tests;
 
+pub const ACCESS_CODE_LEN: usize = 8;
 pub const MAX_DENIED: u32 = 5;
 const MAX_RETRIES: u32 = 8;
 
 pub struct Lease {
     pub target: String,
     pub salt: String,
+    pub require_encrypted: bool,
     verifier: Option<Zeroizing<[u8; 32]>>,
     duration: Duration,
     start: Option<(Instant, SystemTime)>,
@@ -28,13 +30,14 @@ pub struct Lease {
 }
 
 impl Lease {
-    fn new(target: &str, minutes: i32) -> Result<Self, Failure> {
+    fn new(target: &str, minutes: i32, require_encrypted: bool) -> Result<Self, Failure> {
         if !matches!(minutes, 30 | 120 | 480) || !crate::transport::valid_peer_id(target) {
             return Err(Failure::AccessConfig);
         }
         Ok(Self {
             target: target.to_owned(),
             salt: format!("{:032x}", u128::from_le_bytes(crypto::random_bytes()?)),
+            require_encrypted,
             verifier: None,
             duration: Duration::from_secs(minutes as u64 * 60),
             start: None,
@@ -136,6 +139,7 @@ impl State {
         salt: &str,
         challenge: &str,
         response: &[u8],
+        require_encrypted: bool,
     ) -> Result<bool, Failure> {
         if self.phase != Phase::Authenticating || self.remaining().is_zero() {
             return Err(Failure::Expired);
@@ -148,7 +152,11 @@ impl State {
                 response,
             ));
         };
-        if !self.encrypted || !self.os_capture || !a.started() || a.salt != salt {
+        if ((require_encrypted || a.require_encrypted) && !self.encrypted)
+            || !self.os_capture
+            || !a.started()
+            || a.salt != salt
+        {
             return Err(Failure::Handshake);
         }
         if a.denied >= MAX_DENIED {
@@ -193,15 +201,15 @@ impl State {
 
 impl Host {
     pub fn prepare_unattended(&self, target: &str, minutes: i32) -> Result<(), Failure> {
-        if !self.mode.encrypted() || target == self.identity.id {
+        if target == self.identity.id {
             return Err(Failure::AccessConfig);
         }
-        let lease = Lease::new(target, minutes)?;
+        let lease = Lease::new(target, minutes, self.mode.encrypted())?;
         let mut s = self.lock();
         if s.phase != Phase::Registering || s.lease.is_some() {
             return Err(Failure::Busy);
         }
-        s.password = Self::generate_password::<20>()?;
+        s.password = Self::generate_password::<ACCESS_CODE_LEN>()?;
         s.lease = Some(lease);
         // A Surface is bound to one encoder when recording is authorized.
         s.codec = if self.force_vp8 {
@@ -216,7 +224,8 @@ impl Host {
     /// Erase the setup text before asking the OS to start screen capture.
     pub fn arm(&self) -> bool {
         let mut s = self.lock();
-        if s.phase != Phase::Setup || s.remaining().is_zero() || s.password.len() != 20 {
+        if s.phase != Phase::Setup || s.remaining().is_zero() || s.password.len() != ACCESS_CODE_LEN
+        {
             return false;
         }
         let secret = std::mem::take(&mut s.password);
@@ -232,11 +241,7 @@ impl Host {
     /// can make this invitation reachable. A network message cannot arm it.
     pub fn activate(&self, input_authorized: bool) -> bool {
         let mut s = self.lock();
-        if s.phase != Phase::Ready
-            || !s.os_capture
-            || s.remaining().is_zero()
-            || !self.mode.encrypted()
-        {
+        if s.phase != Phase::Ready || !s.os_capture || s.remaining().is_zero() {
             return false;
         }
         let Some(lease) = s.lease.as_mut() else {

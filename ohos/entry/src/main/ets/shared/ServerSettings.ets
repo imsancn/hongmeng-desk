@@ -44,6 +44,7 @@ export struct ServerSettings {
     const list = this.profiles.filter((item: ServerProfile) => item.name !== entry.name)
     if (list.length >= 12) { this.error = '最多保存 12 组服务器，请先在地址簿移除一组。'; return }
     list.unshift(entry)
+    this.getUIContext().getFocusController().clearFocus()
     this.saving = true
     try {
       await this.book.saveServers(list)

@@ -655,3 +655,512 @@ fn controller_video_queue_fast_forwards_on_keyframe_and_wakes_waiter() {
     ctrl.disconnect();
     assert_eq!(server.join().unwrap(), Ok(()));
 }
+
+#[test]
+fn controller_perf_snapshot_v1_validates_abi_and_tracks_queue() {
+    use crate::{
+        ctrl_ffi::{ctrl_perf_snapshot, CtrlPerfSnapshotV1},
+        perf::PERF_SNAPSHOT_VERSION,
+    };
+    let mut bad = CtrlPerfSnapshotV1 {
+        version: 0,
+        struct_size: std::mem::size_of::<CtrlPerfSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(!unsafe { ctrl_perf_snapshot(&mut bad, false) });
+    bad.version = PERF_SNAPSHOT_VERSION;
+    bad.struct_size = 8;
+    assert!(!unsafe { ctrl_perf_snapshot(&mut bad, false) });
+    assert!(!unsafe { ctrl_perf_snapshot(std::ptr::null_mut(), false) });
+
+    let mut ok = CtrlPerfSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<CtrlPerfSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { ctrl_perf_snapshot(&mut ok, true) });
+    assert_eq!(ok.rx_in, 0);
+
+    // Direct queue accounting checks for rx_in, rx_accepted, queued_bytes, wait_key_drop.
+    let h = make_host(false);
+    let pw = Zeroizing::new(h.lock().password.to_string());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let h_worker = Arc::clone(&h);
+    let server = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let res = protocol::serve(&h_worker, stream, "loopback".into());
+        h_worker.finish(res.err().unwrap_or(Failure::None));
+        res
+    });
+    let ctrl = CtrlSession::connect(CtrlConfig {
+        mode: CtrlMode::parse(0, &addr.to_string(), "", "", "").unwrap(),
+        password: pw,
+        decoder_pref: 0,
+        read_only: false,
+        clip_enabled: false,
+    })
+    .unwrap();
+    wait_until("host pending", || h.lock().phase == Phase::Pending);
+    assert!(h.approve());
+    h.capture_started();
+    {
+        let mut st = ctrl.lock();
+        st.video_queue.clear();
+        st.perf = Default::default();
+        st.need_keyframe = true;
+        assert!(!st.push_video(vec![1; 10], CtrlCodec::H264, false));
+        assert_eq!(st.perf.rx_in, 1);
+        assert_eq!(st.perf.rx_bytes, 10);
+        assert_eq!(st.perf.wait_key_drop, 1);
+        assert_eq!(st.perf.rx_accepted, 0);
+        assert_eq!(st.perf.queued_bytes, 0);
+        st.push_video(vec![2; 25], CtrlCodec::H264, true);
+        assert_eq!(st.perf.rx_in, 2);
+        assert_eq!(st.perf.rx_accepted, 1);
+        assert_eq!(st.perf.queued_bytes, 25);
+        st.video_queue.clear();
+        st.perf.queued_bytes = 0;
+    }
+    ctrl.disconnect();
+    assert_eq!(server.join().unwrap(), Ok(()));
+}
+
+fn make_queue_test_state(cfg: crate::controller::QueueAgeConfig) -> crate::controller::CtrlState {
+    use crate::controller::{CtrlPerf, CtrlState};
+    use std::collections::VecDeque;
+    CtrlState {
+        phase: CtrlPhase::Streaming,
+        error: CtrlFailure::None,
+        codec: CtrlCodec::Undecided,
+        encrypted: false,
+        kx_version: -1,
+        relay: false,
+        width: 1280,
+        height: 720,
+        origin_x: 0,
+        origin_y: 0,
+        peer_label: String::new(),
+        rx: 0,
+        dropped: 0,
+        tx: 0,
+        video_bytes: 0,
+        rtt_ms: -1,
+        kb_perm: 1,
+        clip_perm: 0,
+        read_only: false,
+        clipboard: false,
+        incoming: None,
+        text_skipped: false,
+        password: Zeroizing::new(String::new()),
+        queue_cfg: cfg,
+        decoder_has_csd: false,
+        queue_gen: 0,
+        need_keyframe: false,
+        allow_oversized_key_once: false,
+        refresh_pending: false,
+        last_refresh_enqueued_at: None,
+        last_refresh_sent_at: None,
+        refresh_retry_due_at: None,
+        refresh_retried: false,
+        last_sync_received_at: None,
+        last_recovered_at: None,
+        close_requested: false,
+        stopped: false,
+        socket: None,
+        outgoing: VecDeque::new(),
+        video_queue: VecDeque::new(),
+        perf: CtrlPerf::default(),
+    }
+}
+
+fn h264_sps_pps_idr(extra: usize) -> Vec<u8> {
+    let mut v = vec![
+        0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1e, // SPS (type 7)
+        0, 0, 0, 1, 0x68, 0xce, 0x3c, 0x80, // PPS (type 8)
+        0, 0, 0, 1, 0x65, 0x88, // IDR (type 5)
+    ];
+    v.resize(v.len() + extra, 0xAA);
+    v
+}
+
+fn h264_idr_only(extra: usize) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 1, 0x65, 0x88]; // IDR (type 5) without SPS/PPS
+    v.resize(v.len() + extra, 0xBB);
+    v
+}
+
+fn h264_p_frame(extra: usize) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 1, 0x41, 0x9a]; // non-IDR slice (type 1)
+    v.resize(v.len() + extra, 0xCC);
+    v
+}
+
+#[test]
+fn queue_age_default_config_is_off_and_preserves_legacy_caps() {
+    use crate::controller::QueueAgeConfig;
+    let cfg = QueueAgeConfig::default();
+    assert!(!cfg.enabled);
+    assert_eq!(cfg.soft_ms, 33);
+    assert_eq!(cfg.hard_ms, 80);
+    assert_eq!(cfg.max_bytes, 16 * 1024 * 1024);
+    assert_eq!(cfg.refresh_cooldown_ms, 250);
+    assert_eq!(cfg.refresh_retry_ms, 500);
+
+    let mut st = make_queue_test_state(cfg);
+    let t0 = Instant::now();
+    // Even aged 500 ms, legacy mode does not mark stale or drop by age.
+    st.push_video_at(h264_p_frame(10), CtrlCodec::H264, false, t0);
+    for i in 1..10 {
+        st.push_video_at(h264_p_frame(10), CtrlCodec::H264, false, t0 + Duration::from_millis(i * 5));
+    }
+    assert!(!st.refresh_pending);
+    assert!(st.push_video_at(h264_p_frame(10), CtrlCodec::H264, false, t0 + Duration::from_millis(500)));
+    assert!(st.refresh_pending);
+    let (pkt, _) = st.pop_video_state_at(t0 + Duration::from_millis(500));
+    let pkt = pkt.unwrap();
+    assert!(!pkt.stale);
+    assert_eq!(st.perf.drop_expired, 0);
+
+    // Fill past 32-frame hard fallback cap -> clears and sets need_keyframe.
+    for _ in 0..22 {
+        st.push_video_at(h264_p_frame(10), CtrlCodec::H264, false, t0 + Duration::from_millis(510));
+    }
+    assert_eq!(st.video_queue.len(), 32);
+    st.push_video_at(h264_p_frame(10), CtrlCodec::H264, false, t0 + Duration::from_millis(520));
+    assert!(st.need_keyframe);
+    assert_eq!(st.video_queue.len(), 0);
+    assert_eq!(st.perf.queued_bytes, 0);
+}
+
+#[test]
+fn queue_age_soft_threshold_marks_stale_and_preserves_chain() {
+    use crate::controller::QueueAgeConfig;
+    let cfg = QueueAgeConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let mut st = make_queue_test_state(cfg);
+    let t0 = Instant::now();
+    let p0 = h264_p_frame(100);
+    let p1 = h264_p_frame(100);
+    let p2 = h264_p_frame(100);
+    st.push_video_at(p0.clone(), CtrlCodec::H264, false, t0);
+    st.push_video_at(p1.clone(), CtrlCodec::H264, false, t0 + Duration::from_millis(20));
+    // At t0 + 33 ms: p0 is >= soft_ms (33), p1 is 13 ms (fresh).
+    st.push_video_at(p2.clone(), CtrlCodec::H264, false, t0 + Duration::from_millis(33));
+    assert_eq!(st.video_queue.len(), 3);
+    assert!(st.video_queue[0].stale);
+    assert!(!st.video_queue[1].stale);
+    assert!(!st.video_queue[2].stale);
+    assert_eq!(st.perf.drop_expired, 0);
+
+    let (popped, notify) = st.pop_video_state_at(t0 + Duration::from_millis(33));
+    assert!(!notify);
+    let popped = popped.unwrap();
+    assert!(popped.stale);
+    assert_eq!(popped.data, p0);
+
+    // At t0 + 53 ms: p1 becomes stale on pop, p2 is still fresh (20 ms).
+    let (popped2, _) = st.pop_video_state_at(t0 + Duration::from_millis(53));
+    assert!(popped2.unwrap().stale);
+    let (popped3, _) = st.pop_video_state_at(t0 + Duration::from_millis(53));
+    assert!(!popped3.unwrap().stale);
+    assert_eq!(st.perf.queued_bytes, 0);
+}
+
+#[test]
+fn queue_age_hard_threshold_sync_point_fast_forward_and_clear() {
+    use crate::controller::QueueAgeConfig;
+    let cfg = QueueAgeConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    let t0 = Instant::now();
+
+    // 1a) Pop-time hard-threshold prefix fast-forward with H.264 IDR + in-band SPS/PPS.
+    // Push only 1 P-frame before sync so push_video_at does not eagerly clear via len >= 2.
+    {
+        let mut st = make_queue_test_state(cfg);
+        st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0);
+        let sync = h264_sps_pps_idr(50);
+        let tail = h264_p_frame(40);
+        st.push_video_at(sync.clone(), CtrlCodec::H264, true, t0 + Duration::from_millis(60));
+        st.push_video_at(tail.clone(), CtrlCodec::H264, false, t0 + Duration::from_millis(70));
+        // At t0 + 80 ms, front is expired (>= 80 ms), sync is fresh (20 ms).
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(80));
+        assert!(!notify);
+        let pkt = pkt.unwrap();
+        assert_eq!(pkt.data, sync);
+        assert!(!pkt.stale);
+        assert!(st.decoder_has_csd);
+        assert_eq!(st.video_queue.len(), 1);
+        assert_eq!(st.perf.queued_bytes, tail.len() as u64);
+        assert_eq!(st.perf.drop_expired, 1);
+        assert_eq!(st.dropped, 1);
+        assert!(!st.need_keyframe);
+    }
+
+    // 1b) Eager sync fast-forward on push_video_at when len >= 2 and front is not expired.
+    {
+        let mut st = make_queue_test_state(cfg);
+        st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0);
+        st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0 + Duration::from_millis(10));
+        let sync = h264_sps_pps_idr(50);
+        let tail = h264_p_frame(40);
+        st.push_video_at(sync.clone(), CtrlCodec::H264, true, t0 + Duration::from_millis(60));
+        st.push_video_at(tail.clone(), CtrlCodec::H264, false, t0 + Duration::from_millis(70));
+        assert_eq!(st.dropped, 2);
+        assert_eq!(st.perf.drop_expired, 0);
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(80));
+        assert!(!notify);
+        let pkt = pkt.unwrap();
+        assert_eq!(pkt.data, sync);
+        assert!(!pkt.stale);
+        assert_eq!(st.video_queue.len(), 1);
+        assert_eq!(st.perf.queued_bytes, tail.len() as u64);
+    }
+
+    // 2) H.264 IDR without SPS/PPS rejected as sync when decoder_has_csd == false -> clears.
+    {
+        let mut st = make_queue_test_state(cfg);
+        st.decoder_has_csd = false;
+        st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0);
+        st.push_video_at(h264_idr_only(50), CtrlCodec::H264, true, t0 + Duration::from_millis(60));
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(80));
+        assert!(pkt.is_none());
+        assert!(notify);
+        assert!(st.need_keyframe);
+        assert!(st.refresh_pending);
+        assert_eq!(st.video_queue.len(), 0);
+        assert_eq!(st.perf.queued_bytes, 0);
+        assert_eq!(st.perf.drop_expired, 2);
+
+        // Predictive frame rejected while need_keyframe is set.
+        assert!(!st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0 + Duration::from_millis(85)));
+        assert_eq!(st.perf.wait_key_drop, 1);
+        // IDR-only still rejected without CSD.
+        assert!(!st.push_video_at(h264_idr_only(50), CtrlCodec::H264, true, t0 + Duration::from_millis(86)));
+        assert!(st.need_keyframe);
+        // IDR+SPS+PPS recovers!
+        st.push_video_at(h264_sps_pps_idr(50), CtrlCodec::H264, true, t0 + Duration::from_millis(90));
+        assert!(!st.need_keyframe);
+        assert!(!st.refresh_pending);
+        assert_eq!(st.last_recovered_at, Some(t0 + Duration::from_millis(90)));
+        assert_eq!(st.video_queue.len(), 1);
+    }
+
+    // 3) H.264 IDR without SPS/PPS IS kept when decoder_has_csd == true.
+    {
+        let mut st = make_queue_test_state(cfg);
+        st.decoder_has_csd = true;
+        st.push_video_at(h264_p_frame(50), CtrlCodec::H264, false, t0);
+        let idr = h264_idr_only(50);
+        st.push_video_at(idr.clone(), CtrlCodec::H264, true, t0 + Duration::from_millis(60));
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(80));
+        assert!(!notify);
+        assert_eq!(pkt.unwrap().data, idr);
+        assert!(!st.need_keyframe);
+    }
+
+    // 4) VP8 keyframe IS kept on hard threshold without H.264 CSD.
+    {
+        let mut st = make_queue_test_state(cfg);
+        st.push_video_at(vec![1; 32], CtrlCodec::Vp8, false, t0);
+        let vp8_key = vec![2; 48];
+        st.push_video_at(vp8_key.clone(), CtrlCodec::Vp8, true, t0 + Duration::from_millis(60));
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(80));
+        assert!(!notify);
+        assert_eq!(pkt.unwrap().data, vp8_key);
+        assert!(!st.need_keyframe);
+    }
+}
+
+#[test]
+fn queue_age_byte_budget_and_single_oversized_keyframe_and_telemetry() {
+    use crate::controller::QueueAgeConfig;
+    let t0 = Instant::now();
+
+    // 1) Default 16 MiB budget across multiple frames (each <= MAX_FRAME = 8 MiB).
+    {
+        let cfg = QueueAgeConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut st = make_queue_test_state(cfg);
+        let six_mib = 6 * 1024 * 1024;
+        st.push_video_at(h264_p_frame(six_mib - 6), CtrlCodec::H264, false, t0);
+        st.push_video_at(
+            h264_p_frame(six_mib - 6),
+            CtrlCodec::H264,
+            false,
+            t0 + Duration::from_millis(10),
+        );
+        assert_eq!(st.perf.queued_bytes, (2 * six_mib) as u64);
+        assert_eq!(st.video_bytes, (2 * six_mib) as u64);
+        assert_eq!(st.perf.max_queued_bytes, (2 * six_mib) as u64);
+
+        // 3rd 6 MiB P-frame pushes total to 18 MiB > 16 MiB with no sync point -> clear.
+        assert!(st.push_video_at(
+            h264_p_frame(six_mib - 6),
+            CtrlCodec::H264,
+            false,
+            t0 + Duration::from_millis(20),
+        ));
+        assert!(st.need_keyframe);
+        assert_eq!(st.video_queue.len(), 0);
+        assert_eq!(st.perf.queued_bytes, 0);
+        assert_eq!(st.perf.max_queued_bytes, (2 * six_mib) as u64);
+        assert_eq!(st.video_bytes, (2 * six_mib) as u64); // distinct from queued_bytes
+        assert_eq!(st.perf.max_oldest_us, 20_000);
+        assert_eq!(st.perf.drop_expired, 2);
+    }
+
+    // 2) Single legitimate oversized keyframe allowed after fast-forward/clear and poppable.
+    {
+        let cfg = QueueAgeConfig {
+            enabled: true,
+            max_bytes: 1024,
+            ..Default::default()
+        };
+        let mut st = make_queue_test_state(cfg);
+        st.push_video_at(h264_p_frame(600 - 6), CtrlCodec::H264, false, t0);
+        assert!(st.push_video_at(
+            h264_p_frame(600 - 6),
+            CtrlCodec::H264,
+            false,
+            t0 + Duration::from_millis(5),
+        ));
+        assert!(st.need_keyframe);
+        assert!(st.allow_oversized_key_once);
+
+        let large_key = h264_sps_pps_idr(4096);
+        let large_len = large_key.len() as u64;
+        assert!(large_len > 1024);
+        st.push_video_at(large_key.clone(), CtrlCodec::H264, true, t0 + Duration::from_millis(10));
+        assert!(!st.need_keyframe);
+        assert!(!st.allow_oversized_key_once);
+        assert_eq!(st.video_queue.len(), 1);
+        assert_eq!(st.perf.queued_bytes, large_len);
+        assert_eq!(st.perf.max_queued_bytes, large_len);
+
+        // Pop succeeds while fresh despite exceeding max_bytes.
+        let (pkt, notify) = st.pop_video_state_at(t0 + Duration::from_millis(15));
+        assert!(!notify);
+        assert_eq!(pkt.unwrap().data, large_key);
+        assert_eq!(st.perf.queued_bytes, 0);
+        assert_eq!(st.perf.max_queued_bytes, large_len);
+        assert_eq!(st.perf.max_oldest_us, 5_000);
+    }
+
+    // 3) Codec/resolution reset clears queued_bytes, need_keyframe, decoder_has_csd, retry state.
+    {
+        let cfg = QueueAgeConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut st = make_queue_test_state(cfg);
+        st.decoder_has_csd = true;
+        st.need_keyframe = true;
+        st.refresh_pending = true;
+        st.refresh_retry_due_at = Some(t0 + Duration::from_millis(500));
+        st.last_refresh_enqueued_at = Some(t0);
+        let gen0 = st.queue_gen;
+        st.push_video_at(h264_sps_pps_idr(100), CtrlCodec::H264, true, t0);
+        assert!(st.perf.queued_bytes > 0);
+        // Push VP8 frame triggers codec-change reset.
+        st.push_video_at(vec![9; 50], CtrlCodec::Vp8, true, t0 + Duration::from_millis(10));
+        assert_eq!(st.codec, CtrlCodec::Vp8);
+        assert_eq!(st.queue_gen, gen0 + 1);
+        assert!(!st.decoder_has_csd);
+        assert!(!st.need_keyframe);
+        assert!(!st.refresh_pending);
+        assert!(st.refresh_retry_due_at.is_none());
+        assert_eq!(st.perf.queued_bytes, 50);
+
+        st.reset_queue_state();
+        assert_eq!(st.queue_gen, gen0 + 2);
+        assert_eq!(st.perf.queued_bytes, 0);
+        assert!(st.video_queue.is_empty());
+    }
+}
+
+#[test]
+fn enqueue_after_bool_refresh_cooldown_retry_and_cancel() {
+    use crate::controller::QueueAgeConfig;
+    let cfg = QueueAgeConfig {
+        enabled: true,
+        refresh_cooldown_ms: 250,
+        refresh_retry_ms: 500,
+        ..Default::default()
+    };
+    let mut st = make_queue_test_state(cfg);
+    let t0 = Instant::now();
+
+    // Fill outgoing queue to capacity (128).
+    for _ in 0..128 {
+        assert!(st.enqueue_after(Duration::ZERO, Body::Misc(m::Misc::new())));
+    }
+    assert!(!st.enqueue_after(Duration::ZERO, Body::Misc(m::Misc::new())));
+
+    // Refresh must fail cleanly and NOT set refresh_pending.
+    assert!(!st.enqueue_refresh_at(t0, false));
+    assert!(!st.refresh_pending);
+    assert_eq!(st.perf.refresh_rejected, 1);
+    assert_eq!(st.perf.refresh_queued, 0);
+    assert!(st.last_refresh_enqueued_at.is_none());
+
+    // Key-up release still gets through by evicting a coalescible mouse move.
+    st.outgoing.pop_front();
+    assert!(st.enqueue_after(
+        Duration::ZERO,
+        Body::MouseEvent(m::MouseEvent {
+            mask: 0,
+            x: 1,
+            y: 2,
+            ..Default::default()
+        }),
+    ));
+    let mut key_up = m::KeyEvent::new();
+    key_up.down = false;
+    key_up.press = false;
+    key_up.set_chr(b'a' as u32);
+    assert!(st.enqueue_after(Duration::ZERO, Body::KeyEvent(key_up)));
+    assert_eq!(st.outgoing.len(), 128);
+
+    // Drain outgoing and verify refresh succeeds + cooldown (250 ms) + single retry (500 ms).
+    st.outgoing.clear();
+    assert!(st.enqueue_refresh_at(t0, false));
+    assert!(st.refresh_pending);
+    assert_eq!(st.perf.refresh_queued, 1);
+    assert_eq!(st.last_refresh_enqueued_at, Some(t0));
+    assert_eq!(st.refresh_retry_due_at, Some(t0 + Duration::from_millis(500)));
+
+    // Within 250 ms cooldown: normal request suppressed without inflating refresh_rejected.
+    assert!(!st.enqueue_refresh_at(t0 + Duration::from_millis(249), false));
+    assert_eq!(st.perf.refresh_queued, 1);
+    assert_eq!(st.perf.refresh_rejected, 1);
+
+    // Retry before 500 ms does not fire.
+    assert!(!st.poll_refresh_retry_at(t0 + Duration::from_millis(499)));
+    assert_eq!(st.perf.refresh_queued, 1);
+
+    // Retry at 500 ms fires once.
+    assert!(st.poll_refresh_retry_at(t0 + Duration::from_millis(500)));
+    assert_eq!(st.perf.refresh_queued, 2);
+    assert!(st.refresh_retried);
+    assert!(st.refresh_retry_due_at.is_none());
+
+    // Subsequent retry does not fire again.
+    assert!(!st.poll_refresh_retry_at(t0 + Duration::from_millis(1000)));
+    assert_eq!(st.perf.refresh_queued, 2);
+
+    // Reset cancels pending retry.
+    assert!(st.enqueue_refresh_at(t0 + Duration::from_millis(1000), false));
+    assert!(st.refresh_pending);
+    assert!(st.refresh_retry_due_at.is_some());
+    st.reset_queue_state();
+    assert!(!st.refresh_pending);
+    assert!(st.refresh_retry_due_at.is_none());
+    assert!(!st.poll_refresh_retry_at(t0 + Duration::from_millis(2000)));
+}

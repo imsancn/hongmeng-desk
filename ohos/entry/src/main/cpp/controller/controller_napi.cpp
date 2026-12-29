@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Controller API. No screen-capture or system input injection calls in this adapter.
 #include "ctrl.h"
+#include "frame_snapshot.h"
 #include "oh_h264_dec.h"
+#include "surface_renderer.h"
 #include "yuv_rgba.h"
 #include <hilog/log.h>
+#include "../shared/perf_obs.h"
 #include "../shared/role_api.h"
 #include <vpx/vp8dx.h>
 #include <vpx/vpx_decoder.h>
@@ -23,26 +26,42 @@ std::atomic<bool> running{false};
 std::atomic<int> decoderPref{0};
 // 0 = none, 1 = H.264 HW, 2 = H.264 SW, 3 = VP8 SW
 std::atomic<int> decoderKind{0};
-std::atomic<int> decFrames{0}, decError{0};
-std::atomic<int> frameW{0}, frameH{0}, previewW{0}, previewH{0}, frameSeq{0};
-std::mutex frameLock;
-std::vector<uint8_t> latestRgba;
+std::atomic<uint64_t> decodedFrames{0};
+std::atomic<uint64_t> decOverwrittenFrames{0};
+std::atomic<int> decError{0};
+hm_ctrl::SnapshotStore snapshotStore;
 std::thread decoderThread;
 
-void publishRgba(std::vector<uint8_t>& scratchRgba, int w, int h, int pw, int ph) {
-    {
-        std::lock_guard<std::mutex> lock(frameLock);
-        latestRgba.swap(scratchRgba);
-        frameW = w;
-        frameH = h;
-        previewW = pw;
-        previewH = ph;
-        ++frameSeq;
-    }
-}
+// Observation state (strictly separated metrics: decoded, skipped, published, uiSubmitted).
+std::mutex perfStateLock;
+std::string perfRunId;
+std::atomic<uint64_t> perfGen{0};
+Clock::time_point perfOrigin{};
+std::atomic<bool> perfFirstSubLogged{false};
+std::atomic<uint64_t> perfVp8In{0};
+std::atomic<uint64_t> perfVp8Decoded{0};
+std::atomic<uint64_t> perfVp8Err{0};
+std::atomic<uint64_t> perfDecSkip{0};
+std::atomic<uint64_t> perfPublished{0};
+std::atomic<uint64_t> perfRgbaCopyBytes{0};
+std::atomic<uint64_t> perfReplacedBeforeRead{0};
+std::atomic<uint64_t> perfUiSubmitted{0};
+std::atomic<uint64_t> perfSurfaceSubmitted{0};
+std::atomic<uint64_t> perfSurfaceSkipped{0};
+std::atomic<uint64_t> perfSubmitError{0};
+std::atomic<int> renderPathPref{HMDESK_RENDER_PATH};
+std::atomic<int> activeRenderPath{hm_ctrl::kRenderPathPixelMap};
+std::atomic<bool> activeLowLatency{false};
+std::atomic<int> activeStreamW{0};
+std::atomic<int> activeStreamH{0};
+std::atomic<uint64_t> surfaceChangeSeq{0};
+hm_ctrl::SurfaceRenderer surfaceRenderer;
+perf::Hist perfSnapshotHist{};
+perf::Hist perfSubmitGapHist{};
+bool perfHasPrevSubmit = false;
+Clock::time_point perfPrevSubmitAt{};
 
-void renderH264Frame(OhH264Decoder::DecodedFrame& f, std::vector<uint8_t>& scratchRgba, bool& layoutLogged,
-                     bool isHw) {
+void renderH264Frame(OhH264Decoder::DecodedFrame& f, uint64_t expectedGen, bool& layoutLogged, bool isHw) {
     const CtrlStatus st = ctrl_status();
     const int peerW = st.width;
     const int peerH = st.height;
@@ -68,6 +87,11 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, std::vector<uint8_t>& scrat
     const size_t yOffset = static_cast<size_t>(stride) * sliceH;
     const int chromaH = (h + 1) / 2;
 
+    auto slot = snapshotStore.acquireWritableSlot(w, h, pw, ph);
+    if (!slot) {
+        decError = -602;
+        return;
+    }
     if (f.fmt == AV_PIXEL_FORMAT_YUVI420) {
         const int us = stride / 2;
         const size_t uSize = static_cast<size_t>(us) * ((sliceH + 1) / 2);
@@ -76,14 +100,13 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, std::vector<uint8_t>& scrat
             decError = -603;
             return;
         }
-        scratchRgba.resize(static_cast<size_t>(pw) * ph * 4);
         const uint8_t* yP = f.data.data();
         const uint8_t* uP = yP + yOffset;
         const uint8_t* vP = uP + uSize;
         if (half) {
-            yuv_rgba::i420ToRgbaHalf(yP, stride, uP, us, vP, us, w, h, scratchRgba.data());
+            yuv_rgba::i420ToRgbaHalf(yP, stride, uP, us, vP, us, w, h, slot->rgba.data());
         } else {
-            yuv_rgba::i420ToRgba(yP, stride, uP, us, vP, us, w, h, scratchRgba.data());
+            yuv_rgba::i420ToRgba(yP, stride, uP, us, vP, us, w, h, slot->rgba.data());
         }
     } else {
         const size_t needed = yOffset + static_cast<size_t>(stride) * chromaH;
@@ -92,19 +115,22 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, std::vector<uint8_t>& scrat
             return;
         }
         const bool swapUv = (f.fmt == AV_PIXEL_FORMAT_NV21);
-        scratchRgba.resize(static_cast<size_t>(pw) * ph * 4);
         const uint8_t* yP = f.data.data();
         const uint8_t* uvP = yP + yOffset;
         if (half) {
-            yuv_rgba::nv12ToRgbaHalf(yP, stride, uvP, stride, w, h, scratchRgba.data(), swapUv);
+            yuv_rgba::nv12ToRgbaHalf(yP, stride, uvP, stride, w, h, slot->rgba.data(), swapUv);
         } else {
-            yuv_rgba::nv12ToRgba(yP, stride, uvP, stride, w, h, scratchRgba.data(), swapUv);
+            yuv_rgba::nv12ToRgba(yP, stride, uvP, stride, w, h, slot->rgba.data(), swapUv);
         }
     }
-    ++decFrames;
     decError = 0;
     decoderKind = isHw ? 1 : 2;
-    publishRgba(scratchRgba, w, h, pw, ph);
+    uint64_t replaced = 0;
+    if (snapshotStore.publish(expectedGen, std::move(slot), replaced)) {
+        perfPublished.fetch_add(1);
+        if (replaced > 0)
+            perfReplacedBeforeRead.fetch_add(replaced);
+    }
 }
 
 void decodeLoop() {
@@ -125,71 +151,322 @@ void decodeLoop() {
     int64_t h264PtsUs = 0;
 
     std::vector<uint8_t> packet(8 * 1024 * 1024);
-    std::vector<uint8_t> scratchRgba;
+    uint64_t h264ClosedDecoded = 0;
+    uint64_t h264ClosedOverwritten = 0;
+    uint64_t h264ClosedSurfaceRendered = 0;
+    uint64_t h264ClosedSurfaceSkipped = 0;
+    uint64_t h264ClosedSurfaceErrors = 0;
+    bool h264SurfaceModeOpen = false;
+    uint64_t h264ActiveSurfaceGen = 0;
+    uint64_t failedSurfaceGen = 0;
+    uint64_t seenSurfaceChange = surfaceChangeSeq.load();
+
+    Clock::time_point lastPerfAt = Clock::now();
+    Clock::time_point nextPerf = lastPerfAt + std::chrono::seconds(1);
+#if HMDESK_PERF_OBS
+    uint64_t perfIndex = 0;
+    uint64_t prevRxIn = 0, prevRxBytes = 0, prevRxAcc = 0, prevDropExp = 0, prevWaitKey = 0;
+    uint64_t prevRefWant = 0, prevRefQ = 0, prevRefRej = 0, prevRefW = 0;
+    uint64_t prevDecIn = 0, prevDecoded = 0, prevDecErr = 0, prevDecOv = 0, prevDecSkip = 0;
+    uint64_t prevPub = 0, prevCopyB = 0, prevRep = 0, prevSub = 0, prevSubErr = 0;
+#endif
+    const uint64_t myGen = perfGen.load();
+    uint64_t mySnapGen = snapshotStore.currentGeneration();
+    const std::string myRun = perfRunId;
+
+    auto closeH264 = [&]() {
+        if (h264Opened) {
+            h264ClosedDecoded += h264Dec.decodedTotal();
+            h264ClosedOverwritten += h264Dec.overwrittenTotal();
+            h264ClosedSurfaceRendered += h264Dec.surfaceRenderedTotal();
+            h264ClosedSurfaceSkipped += h264Dec.surfaceSkippedTotal();
+            h264ClosedSurfaceErrors += h264Dec.surfaceErrorTotal();
+            h264Dec.close();
+        }
+        h264Opened = false;
+        h264LayoutLogged = false;
+        h264EosSent = false;
+        h264SurfaceModeOpen = false;
+        h264ActiveSurfaceGen = 0;
+        activeLowLatency.store(false);
+    };
+
+    auto syncCounters = [&]() {
+        decodedFrames.store(perfVp8Decoded.load() + h264ClosedDecoded + h264Dec.decodedTotal());
+        decOverwrittenFrames.store(h264ClosedOverwritten + h264Dec.overwrittenTotal());
+        perfSurfaceSubmitted.store(h264ClosedSurfaceRendered + h264Dec.surfaceRenderedTotal());
+        perfSurfaceSkipped.store(h264ClosedSurfaceSkipped + h264Dec.surfaceSkippedTotal());
+        if (h264Opened) {
+            activeStreamW.store(h264Dec.streamW());
+            activeStreamH.store(h264Dec.streamH());
+        }
+    };
+
+    auto emitCtrlWindow = [&](int64_t dtUs) {
+#if HMDESK_PERF_OBS
+        const int64_t tUs = perf::nowUsSince(perfOrigin);
+        ++perfIndex;
+        CtrlPerfSnapshotV1 rx{};
+        rx.version = perf::kSnapshotVersion;
+        rx.struct_size = sizeof(CtrlPerfSnapshotV1);
+        if (ctrl_perf_snapshot(&rx, true)) {
+            char nBuf[448];
+            char gBuf[128];
+            std::snprintf(
+                nBuf, sizeof(nBuf),
+                "\"rx_in\":%llu,\"rx_bytes\":%llu,\"rx_accepted\":%llu,\"drop_expired\":%llu,"
+                "\"wait_key_drop\":%llu,\"refresh_wanted\":%llu,\"refresh_queued\":%llu,"
+                "\"refresh_rejected\":%llu,\"refresh_written\":%llu",
+                static_cast<unsigned long long>(rx.rx_in - prevRxIn),
+                static_cast<unsigned long long>(rx.rx_bytes - prevRxBytes),
+                static_cast<unsigned long long>(rx.rx_accepted - prevRxAcc),
+                static_cast<unsigned long long>(rx.drop_expired - prevDropExp),
+                static_cast<unsigned long long>(rx.wait_key_drop - prevWaitKey),
+                static_cast<unsigned long long>(rx.refresh_wanted - prevRefWant),
+                static_cast<unsigned long long>(rx.refresh_queued - prevRefQ),
+                static_cast<unsigned long long>(rx.refresh_rejected - prevRefRej),
+                static_cast<unsigned long long>(rx.refresh_written - prevRefW));
+            std::snprintf(gBuf, sizeof(gBuf),
+                          "\"queue_frames\":%u,\"queued_bytes\":%llu,\"oldest_us\":%llu",
+                          rx.queue_frames, static_cast<unsigned long long>(rx.queued_bytes),
+                          static_cast<unsigned long long>(rx.oldest_us));
+            perf::Hist qHist{};
+            for (size_t i = 0; i < perf::kTotalBuckets; ++i)
+                qHist.buckets[i] = rx.rx_queue_hist[i];
+            std::string hJson;
+            bool comma = false;
+            perf::appendHistField(hJson, comma, "rx_queue_us", qHist);
+            perf::emitWindow(myRun, "controller", "rx", myGen, 0, "measure", perfIndex, tUs, dtUs, nBuf, gBuf,
+                             hJson);
+            prevRxIn = rx.rx_in;
+            prevRxBytes = rx.rx_bytes;
+            prevRxAcc = rx.rx_accepted;
+            prevDropExp = rx.drop_expired;
+            prevWaitKey = rx.wait_key_drop;
+            prevRefWant = rx.refresh_wanted;
+            prevRefQ = rx.refresh_queued;
+            prevRefRej = rx.refresh_rejected;
+            prevRefW = rx.refresh_written;
+        }
+
+        const auto hDec = h264Dec.takePerfSnapshot(true);
+        const uint64_t decIn = hDec.dec_in + perfVp8In.load();
+        const uint64_t decoded = hDec.decoded + perfVp8Decoded.load();
+        const uint64_t decErr = hDec.dec_error + perfVp8Err.load();
+        const uint64_t decSkip = perfDecSkip.load() + h264ClosedSurfaceSkipped + h264Dec.surfaceSkippedTotal();
+        const uint64_t decOv = hDec.dec_out_overwrite;
+        const uint64_t surfSub = h264ClosedSurfaceRendered + h264Dec.surfaceRenderedTotal();
+        const uint64_t pub = perfPublished.load() + surfSub;
+        const uint64_t copyB = perfRgbaCopyBytes.load();
+        const uint64_t rep = perfReplacedBeforeRead.load();
+        {
+            char nBuf[384];
+            std::snprintf(
+                nBuf, sizeof(nBuf),
+                "\"dec_in\":%llu,\"decoded\":%llu,\"dec_skip\":%llu,\"dec_error\":%llu,"
+                "\"dec_out_overwrite\":%llu,\"published\":%llu,\"rgba_copy_bytes\":%llu,"
+                "\"replaced_before_read\":%llu",
+                static_cast<unsigned long long>(decIn - prevDecIn),
+                static_cast<unsigned long long>(decoded - prevDecoded),
+                static_cast<unsigned long long>(decSkip - prevDecSkip),
+                static_cast<unsigned long long>(decErr - prevDecErr),
+                static_cast<unsigned long long>(decOv - prevDecOv),
+                static_cast<unsigned long long>(pub - prevPub),
+                static_cast<unsigned long long>(copyB - prevCopyB),
+                static_cast<unsigned long long>(rep - prevRep));
+            std::string hJson;
+            bool comma = false;
+            perf::appendHistField(hJson, comma, "decode_us", hDec.decode_us);
+            perf::emitWindow(myRun, "controller", "dec", myGen, 0, "measure", perfIndex, tUs, dtUs, nBuf, "",
+                             hJson);
+            prevDecIn = decIn;
+            prevDecoded = decoded;
+            prevDecSkip = decSkip;
+            prevDecErr = decErr;
+            prevDecOv = decOv;
+            prevPub = pub;
+            prevCopyB = copyB;
+            prevRep = rep;
+        }
+
+        const uint64_t sub = perfUiSubmitted.load() + surfSub;
+        const uint64_t subErr =
+            perfSubmitError.load() + h264ClosedSurfaceErrors + h264Dec.surfaceErrorTotal();
+        perf::Hist snapH{}, gapH{};
+        {
+            std::lock_guard<std::mutex> lock(perfStateLock);
+            perfSnapshotHist.drainTo(snapH);
+            perfSubmitGapHist.drainTo(gapH);
+        }
+        {
+            char nBuf[128];
+            std::snprintf(nBuf, sizeof(nBuf), "\"ui_submitted\":%llu,\"submit_error\":%llu",
+                          static_cast<unsigned long long>(sub - prevSub),
+                          static_cast<unsigned long long>(subErr - prevSubErr));
+            std::string hJson;
+            bool comma = false;
+            perf::appendHistField(hJson, comma, "snapshot_us", snapH);
+            perf::appendHistField(hJson, comma, "submit_gap_us", gapH);
+            perf::emitWindow(myRun, "controller", "ui", myGen, 0, "measure", perfIndex, tUs, dtUs, nBuf, "",
+                             hJson);
+            prevSub = sub;
+            prevSubErr = subErr;
+        }
+#else
+        (void)dtUs;
+        (void)h264ClosedSurfaceErrors;
+#endif
+    };
 
     while (running.load()) {
+        const auto loopNow = Clock::now();
+        if (loopNow >= nextPerf) {
+            const int64_t dtUs =
+                std::chrono::duration_cast<std::chrono::microseconds>(loopNow - lastPerfAt).count();
+            emitCtrlWindow(dtUs);
+            lastPerfAt = loopNow;
+            nextPerf = loopNow + std::chrono::seconds(1);
+        }
+        const uint64_t curSurfChange = surfaceChangeSeq.load();
+        if (curSurfChange != seenSurfaceChange) {
+            seenSurfaceChange = curSurfChange;
+            uint64_t nextGen = 0;
+            auto nextWin = surfaceRenderer.acquireWindow(&nextGen);
+            const bool wantSurf = (renderPathPref.load() == hm_ctrl::kRenderPathDecoderSurface) &&
+                                  nextWin != nullptr && nextGen != failedSurfaceGen;
+            if (h264Opened && (h264SurfaceModeOpen != wantSurf ||
+                               (h264SurfaceModeOpen && h264ActiveSurfaceGen != nextGen))) {
+                closeH264();
+                activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                mySnapGen = snapshotStore.resetGeneration();
+                ctrl_refresh();
+            }
+        }
         int32_t pktCodec = 0;
         int32_t pktKey = 0;
         const int n = ctrl_pop_video(packet.data(), packet.size(), &pktCodec, &pktKey);
         if (n > 0) {
             if (pktCodec == 8) {
+                if (h264SurfaceModeOpen) {
+                    closeH264();
+                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                    mySnapGen = snapshotStore.resetGeneration();
+                }
                 if (!vpxOk) {
                     decError = -501;
                 } else if (vpx_codec_decode(&ctx, packet.data(), static_cast<unsigned int>(n), nullptr, 0) ==
                            VPX_CODEC_OK) {
+                    perfVp8In.fetch_add(1);
                     vpx_codec_iter_t iter = nullptr;
                     while (vpx_image_t* img = vpx_codec_get_frame(&ctx, &iter)) {
                         const int w = static_cast<int>(img->d_w);
                         const int h = static_cast<int>(img->d_h);
                         if (w < 64 || h < 64 || w > 7680 || h > 4320 || img->fmt != VPX_IMG_FMT_I420) {
                             decError = -502;
+                            perfVp8Err.fetch_add(1);
                             continue;
                         }
-                        ++decFrames;
+                        decodedFrames.fetch_add(1);
+                        perfVp8Decoded.fetch_add(1);
                         decError = 0;
                         decoderKind = 3;
                         if (ctrl_pending_video() > 0) {
+                            perfDecSkip.fetch_add(1);
                             continue;
                         }
                         const bool half = (w > 1920 || h > 1080);
                         const int pw = half ? (w / 2) : w;
                         const int ph = half ? (h / 2) : h;
-                        scratchRgba.resize(static_cast<size_t>(pw) * ph * 4);
+                        auto slot = snapshotStore.acquireWritableSlot(w, h, pw, ph);
+                        if (!slot) {
+                            decError = -502;
+                            continue;
+                        }
                         if (half) {
                             yuv_rgba::i420ToRgbaHalf(img->planes[VPX_PLANE_Y], img->stride[VPX_PLANE_Y],
                                                      img->planes[VPX_PLANE_U], img->stride[VPX_PLANE_U],
                                                      img->planes[VPX_PLANE_V], img->stride[VPX_PLANE_V], w, h,
-                                                     scratchRgba.data());
+                                                     slot->rgba.data());
                         } else {
                             yuv_rgba::i420ToRgba(img->planes[VPX_PLANE_Y], img->stride[VPX_PLANE_Y],
                                                  img->planes[VPX_PLANE_U], img->stride[VPX_PLANE_U],
                                                  img->planes[VPX_PLANE_V], img->stride[VPX_PLANE_V], w, h,
-                                                 scratchRgba.data());
+                                                 slot->rgba.data());
                         }
-                        publishRgba(scratchRgba, w, h, pw, ph);
+                        uint64_t replaced = 0;
+                        if (snapshotStore.publish(mySnapGen, std::move(slot), replaced)) {
+                            perfPublished.fetch_add(1);
+                            if (replaced > 0)
+                                perfReplacedBeforeRead.fetch_add(replaced);
+                        }
                     }
                 } else {
                     decError = -503;
+                    perfVp8Err.fetch_add(1);
                 }
             } else if (pktCodec == 264) {
                 const CtrlStatus st = ctrl_status();
                 const int peerW = st.width > 0 ? st.width : 1280;
                 const int peerH = st.height > 0 ? st.height : 720;
-                if (h264Opened && (h264Dec.configuredW() != peerW || h264Dec.configuredH() != peerH)) {
-                    h264Dec.close();
-                    h264Opened = false;
-                    h264LayoutLogged = false;
-                    h264EosSent = false;
+                uint64_t curSurfGen = 0;
+                std::shared_ptr<hm_ctrl::SurfaceRenderer::WindowHandle> winHandle;
+                if (renderPathPref.load() == hm_ctrl::kRenderPathDecoderSurface) {
+                    winHandle = surfaceRenderer.acquireWindow(&curSurfGen);
+                }
+                const bool wantSurface =
+                    (renderPathPref.load() == hm_ctrl::kRenderPathDecoderSurface) &&
+                    winHandle != nullptr && curSurfGen != failedSurfaceGen;
+                if (h264Opened &&
+                    (h264Dec.configuredW() != peerW || h264Dec.configuredH() != peerH ||
+                     h264SurfaceModeOpen != wantSurface ||
+                     (h264SurfaceModeOpen && h264ActiveSurfaceGen != curSurfGen))) {
+                    closeH264();
+                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                    mySnapGen = snapshotStore.resetGeneration();
                     ctrl_refresh();
                 }
                 if (!h264Opened) {
-                    h264Opened = h264Dec.open(peerW, peerH, h264PreferHw);
+                    if (wantSurface) {
+                        mySnapGen = snapshotStore.resetGeneration();
+                        h264Opened = h264Dec.openSurface(peerW, peerH, winHandle, curSurfGen,
+                                                         &surfaceRenderer, h264PreferHw);
+                        if (h264Opened) {
+                            h264SurfaceModeOpen = true;
+                            h264ActiveSurfaceGen = curSurfGen;
+                            activeRenderPath.store(hm_ctrl::kRenderPathDecoderSurface);
+                            activeLowLatency.store(h264Dec.isLowLatency());
+                            activeStreamW.store(h264Dec.streamW());
+                            activeStreamH.store(h264Dec.streamH());
+                        } else {
+                            failedSurfaceGen = curSurfGen;
+                            perf::emitEvent(myRun, "controller", "dec", myGen, 0, "path_fallback",
+                                            perf::nowUsSince(perfOrigin),
+                                            "\"from\":\"surface\",\"to\":\"pixelmap\"");
+                            OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
+                                         "h264_surface_fallback=1 err=%{public}d", h264Dec.lastError());
+                            h264Opened = h264Dec.open(peerW, peerH, h264PreferHw);
+                            h264SurfaceModeOpen = false;
+                            h264ActiveSurfaceGen = 0;
+                            activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                            activeLowLatency.store(h264Dec.isLowLatency());
+                            mySnapGen = snapshotStore.resetGeneration();
+                            ctrl_refresh();
+                        }
+                    } else {
+                        h264Opened = h264Dec.open(peerW, peerH, h264PreferHw);
+                        h264SurfaceModeOpen = false;
+                        h264ActiveSurfaceGen = 0;
+                        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                        activeLowLatency.store(h264Dec.isLowLatency());
+                    }
                     decoderKind = h264Opened ? (h264Dec.isHw() ? 1 : 2) : 0;
                     OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
-                                 "h264_open=%{public}d hw=%{public}d err=%{public}d w=%{public}d "
+                                 "h264_open=%{public}d surface=%{public}d hw=%{public}d "
+                                 "low_lat=%{public}d ll_fb=%{public}d err=%{public}d w=%{public}d "
                                  "h=%{public}d",
-                                 h264Opened ? 1 : 0, h264Dec.isHw() ? 1 : 0, h264Dec.lastError(), peerW,
-                                 peerH);
+                                 h264Opened ? 1 : 0, h264SurfaceModeOpen ? 1 : 0, h264Dec.isHw() ? 1 : 0,
+                                 h264Dec.isLowLatency() ? 1 : 0, h264Dec.lowLatencyFallback() ? 1 : 0,
+                                 h264Dec.lastError(), peerW, peerH);
                     if (!h264Opened) {
                         decError = -601;
                     }
@@ -207,32 +484,77 @@ void decodeLoop() {
 
         bool renderedAny = false;
         if (h264Opened) {
-            OhH264Decoder::DecodedFrame f;
-            const int waitMs = (n == 0 && h264Dec.hasInFlight()) ? 2 : 0;
-            if (h264Dec.pop(f, waitMs)) {
-                OhH264Decoder::DecodedFrame newer;
-                int skipped = 0;
-                while (h264Dec.pop(newer, 0)) {
-                    f = std::move(newer);
-                    ++skipped;
+            if (!h264SurfaceModeOpen) {
+                OhH264Decoder::DecodedFrame f;
+                const int waitMs = (n == 0 && h264Dec.hasInFlight()) ? 2 : 0;
+                if (h264Dec.pop(f, waitMs)) {
+                    OhH264Decoder::DecodedFrame newer;
+                    int skipped = 0;
+                    while (h264Dec.pop(newer, 0)) {
+                        f = std::move(newer);
+                        ++skipped;
+                    }
+                    if (skipped > 0) {
+                        perfDecSkip.fetch_add(static_cast<uint64_t>(skipped));
+                    }
+                    renderH264Frame(f, mySnapGen, h264LayoutLogged, h264Dec.isHw());
+                    renderedAny = true;
                 }
-                if (skipped > 0) {
-                    decFrames += skipped;
+            } else if (h264Dec.needsSurfaceFallback()) {
+                const bool renderErr = (h264Dec.surfaceErrorTotal() >= OhH264Decoder::kMaxSurfaceErrors);
+                if (renderErr) {
+                    failedSurfaceGen = h264ActiveSurfaceGen;
                 }
-                renderH264Frame(f, scratchRgba, h264LayoutLogged, h264Dec.isHw());
-                renderedAny = true;
+                perf::emitEvent(myRun, "controller", "dec", myGen, 0, "path_fallback",
+                                perf::nowUsSince(perfOrigin),
+                                renderErr ? "\"from\":\"surface_err\",\"to\":\"pixelmap\""
+                                          : "\"from\":\"surface_detach\",\"to\":\"pixelmap\"");
+                OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
+                             "h264_surface_runtime_fallback=1 err=%{public}d surf_errs=%{public}llu",
+                             h264Dec.lastError(),
+                             static_cast<unsigned long long>(h264Dec.surfaceErrorTotal()));
+                closeH264();
+                activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                mySnapGen = snapshotStore.resetGeneration();
+                ctrl_refresh();
+            }
+            if (h264Opened) {
+                syncCounters();
             }
             if (!h264FallbackDone && h264Dec.needsSwFallback()) {
                 const int w = h264Dec.configuredW();
                 const int h = h264Dec.configuredH();
+                const bool wasSurface = h264SurfaceModeOpen;
+                perf::emitEvent(myRun, "controller", "dec", myGen, 0, "path_fallback",
+                                perf::nowUsSince(perfOrigin), "\"from\":\"hw_avc\",\"to\":\"sw_avc\"");
                 OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl", "h264_sw_fallback=1 err=%{public}d",
                              h264Dec.lastError());
-                h264Dec.close();
+                closeH264();
                 h264FallbackDone = true;
                 h264PreferHw = false;
-                h264LayoutLogged = false;
-                h264Opened = h264Dec.open(w, h, false);
+                uint64_t retryGen = 0;
+                auto retryWin = wasSurface ? surfaceRenderer.acquireWindow(&retryGen) : nullptr;
+                if (wasSurface && retryWin && retryGen != failedSurfaceGen) {
+                    h264Opened =
+                        h264Dec.openSurface(w, h, retryWin, retryGen, &surfaceRenderer, false);
+                    if (h264Opened) {
+                        h264SurfaceModeOpen = true;
+                        h264ActiveSurfaceGen = retryGen;
+                        activeRenderPath.store(hm_ctrl::kRenderPathDecoderSurface);
+                        activeLowLatency.store(h264Dec.isLowLatency());
+                    } else {
+                        failedSurfaceGen = retryGen;
+                        h264Opened = h264Dec.open(w, h, false);
+                        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                        activeLowLatency.store(h264Dec.isLowLatency());
+                    }
+                } else {
+                    h264Opened = h264Dec.open(w, h, false);
+                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                    activeLowLatency.store(h264Dec.isLowLatency());
+                }
                 decoderKind = h264Opened ? 2 : 0;
+                mySnapGen = snapshotStore.resetGeneration();
                 if (!h264Opened) {
                     decError = -601;
                 } else {
@@ -240,18 +562,26 @@ void decodeLoop() {
                     ctrl_refresh();
                 }
             }
-            if (ctrl_status().phase >= 6 && ctrl_pending_video() == 0 && !h264EosSent) {
+            if (h264Opened && ctrl_status().phase >= 6 && ctrl_pending_video() == 0 && !h264EosSent) {
                 h264Dec.pushEos();
                 h264EosSent = true;
                 const auto eosDeadline = Clock::now() + std::chrono::milliseconds(300);
-                while (!h264Dec.isEos() && Clock::now() < eosDeadline) {
-                    if (h264Dec.pop(f, 20)) {
-                        renderH264Frame(f, scratchRgba, h264LayoutLogged, h264Dec.isHw());
+                if (!h264SurfaceModeOpen) {
+                    OhH264Decoder::DecodedFrame f;
+                    while (!h264Dec.isEos() && Clock::now() < eosDeadline) {
+                        if (h264Dec.pop(f, 20)) {
+                            renderH264Frame(f, mySnapGen, h264LayoutLogged, h264Dec.isHw());
+                        }
+                    }
+                    while (h264Dec.pop(f, 0)) {
+                        renderH264Frame(f, mySnapGen, h264LayoutLogged, h264Dec.isHw());
+                    }
+                } else {
+                    while (!h264Dec.isEos() && Clock::now() < eosDeadline) {
+                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
                     }
                 }
-                while (h264Dec.pop(f, 0)) {
-                    renderH264Frame(f, scratchRgba, h264LayoutLogged, h264Dec.isHw());
-                }
+                syncCounters();
             }
         }
         if (n == 0 && !renderedAny) {
@@ -259,7 +589,15 @@ void decodeLoop() {
         }
     }
 
-    h264Dec.close();
+    const int64_t tailDt =
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - lastPerfAt).count();
+    emitCtrlWindow(tailDt);
+    perf::emitEvent(myRun, "controller", "session", myGen, 0, "session_end",
+                    perf::nowUsSince(perfOrigin));
+
+    closeH264();
+    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+    activeLowLatency.store(false);
     if (vpxOk) {
         vpx_codec_destroy(&ctx);
     }
@@ -267,21 +605,38 @@ void decodeLoop() {
 
 void resetStats() {
     decoderKind = 0;
-    decFrames = 0;
+    decodedFrames = 0;
+    decOverwrittenFrames = 0;
     decError = 0;
-    frameW = 0;
-    frameH = 0;
-    previewW = 0;
-    previewH = 0;
-    frameSeq = 0;
+    snapshotStore.resetGeneration();
+    perfVp8In = 0;
+    perfVp8Decoded = 0;
+    perfVp8Err = 0;
+    perfDecSkip = 0;
+    perfPublished = 0;
+    perfRgbaCopyBytes = 0;
+    perfReplacedBeforeRead = 0;
+    perfUiSubmitted = 0;
+    perfSurfaceSubmitted = 0;
+    perfSurfaceSkipped = 0;
+    perfSubmitError = 0;
+    activeRenderPath = hm_ctrl::kRenderPathPixelMap;
+    activeLowLatency = false;
+    activeStreamW = 0;
+    activeStreamH = 0;
+    perfFirstSubLogged = false;
     {
-        std::lock_guard<std::mutex> lock(frameLock);
-        latestRgba.clear();
+        std::lock_guard<std::mutex> lock(perfStateLock);
+        perfSnapshotHist.reset();
+        perfSubmitGapHist.reset();
+        perfHasPrevSubmit = false;
+        perfPrevSubmitAt = {};
     }
 }
 
 void stopAll() {
     running = false;
+    snapshotStore.resetGeneration();
     ctrl_disconnect();
     if (decoderThread.joinable()) {
         decoderThread.join();
@@ -366,19 +721,27 @@ napi_value Connect(napi_env env, napi_callback_info info) {
     }
     stopAll();
     resetStats();
+    perfRunId = perf::newRunId();
+    perfGen.fetch_add(1);
+    perfOrigin = Clock::now();
     decoderPref = pref;
     const int rc = ctrl_connect(method, address.c_str(), relay.c_str(), key.c_str(), peerId.c_str(),
                                 password.c_str(), selector.c_str(), pref, readOnly, clipEnabled);
     if (rc != 0) {
         return num(env, rc);
     }
+    perf::emitEvent(perfRunId, "controller", "session", perfGen.load(), 0, "connect_started", 0);
     running = true;
     decoderThread = std::thread(decodeLoop);
     return num(env, 0);
 }
 
 napi_value Disconnect(napi_env env, napi_callback_info) {
+    perf::emitEvent(perfRunId, "controller", "session", perfGen.load(), 0, "stop_requested",
+                    perf::nowUsSince(perfOrigin));
     stopAll();
+    perf::emitEvent(perfRunId, "controller", "session", perfGen.load(), 0, "stopped",
+                    perf::nowUsSince(perfOrigin));
     return nil(env);
 }
 
@@ -387,8 +750,9 @@ napi_value Status(napi_env env, napi_callback_info) {
     napi_value obj = nullptr;
     napi_create_object(env, &obj);
     auto put = [&](const char* name, double val) { napi_set_named_property(env, obj, name, num(env, val)); };
-    const int w = frameW.load() > 0 ? frameW.load() : s.width;
-    const int h = frameH.load() > 0 ? frameH.load() : s.height;
+    const auto meta = snapshotStore.latestMeta();
+    const int w = meta.width > 0 ? meta.width : s.width;
+    const int h = meta.height > 0 ? meta.height : s.height;
     put("phase", s.phase);
     put("error", s.error);
     put("codec", s.codec);
@@ -400,7 +764,7 @@ napi_value Status(napi_env env, napi_callback_info) {
     put("originX", s.origin_x);
     put("originY", s.origin_y);
     put("rx", s.rx);
-    put("dec", decFrames.load());
+    put("dec", static_cast<double>(decodedFrames.load()));
     put("dropped", s.dropped);
     put("decError", decError.load());
     put("tx", s.tx);
@@ -412,9 +776,18 @@ napi_value Status(napi_env env, napi_callback_info) {
     put("clipboard", s.clipboard);
     put("text", s.text);
     put("decoder", decoderKind.load());
-    put("frameSeq", frameSeq.load());
-    put("previewW", previewW.load());
-    put("previewH", previewH.load());
+    put("frameSeq", static_cast<double>(meta.seq));
+    put("previewW", meta.previewW);
+    put("previewH", meta.previewH);
+    put("generation", static_cast<double>(meta.generation));
+    put("published", static_cast<double>(perfPublished.load() + perfSurfaceSubmitted.load()));
+    put("decSkipped", static_cast<double>(perfDecSkip.load() + perfSurfaceSkipped.load()));
+    put("decOverwritten", static_cast<double>(decOverwrittenFrames.load()));
+    put("uiSubmitted", static_cast<double>(perfUiSubmitted.load() + perfSurfaceSubmitted.load()));
+    put("renderPath", activeRenderPath.load());
+    put("lowLatency", activeLowLatency.load() ? 1 : 0);
+    put("streamW", activeStreamW.load() > 0 ? activeStreamW.load() : w);
+    put("streamH", activeStreamH.load() > 0 ? activeStreamH.load() : h);
     return obj;
 }
 
@@ -431,27 +804,22 @@ napi_value Text(napi_env env, napi_callback_info info) {
     return str(env, reinterpret_cast<const char*>(buf.data()), n);
 }
 
-napi_value ReadFrame(napi_env env, napi_callback_info info) {
-    size_t argc = 1;
-    napi_value args[1]{};
-    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
-
-    std::lock_guard<std::mutex> lock(frameLock);
-    const int pw = previewW.load();
-    const int ph = previewH.load();
-    const size_t expected = static_cast<size_t>(pw) * ph * 4;
-    if (pw <= 0 || ph <= 0 || frameSeq.load() <= 0 || latestRgba.size() != expected) {
+napi_value copySnapshotToBuffer(napi_env env, const hm_ctrl::FrameSnapshot& snap, napi_value reuseArg,
+                                 bool hasReuse) {
+    size_t expected = 0;
+    if (!hm_ctrl::calcRgbaBytes(snap.previewW, snap.previewH, expected) || snap.rgba.size() != expected) {
         return nil(env);
     }
-    if (argc >= 1) {
+    if (hasReuse) {
         bool isBuf = false;
-        if (napi_is_arraybuffer(env, args[0], &isBuf) == napi_ok && isBuf) {
+        if (napi_is_arraybuffer(env, reuseArg, &isBuf) == napi_ok && isBuf) {
             void* reuseData = nullptr;
             size_t reuseLen = 0;
-            if (napi_get_arraybuffer_info(env, args[0], &reuseData, &reuseLen) == napi_ok &&
+            if (napi_get_arraybuffer_info(env, reuseArg, &reuseData, &reuseLen) == napi_ok &&
                 reuseData && reuseLen == expected) {
-                std::memcpy(reuseData, latestRgba.data(), expected);
-                return args[0];
+                std::memcpy(reuseData, snap.rgba.data(), expected);
+                perfRgbaCopyBytes.fetch_add(expected);
+                return reuseArg;
             }
         }
     }
@@ -460,8 +828,173 @@ napi_value ReadFrame(napi_env env, napi_callback_info info) {
     if (napi_create_arraybuffer(env, expected, &data, &buf) != napi_ok || !data) {
         return nil(env);
     }
-    std::memcpy(data, latestRgba.data(), expected);
+    std::memcpy(data, snap.rgba.data(), expected);
+    perfRgbaCopyBytes.fetch_add(expected);
     return buf;
+}
+
+napi_value ReadFrame(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1]{};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+    const auto snapStart = Clock::now();
+    // O(1) lock inside readLatestAny; memcpy and N-API allocations run completely outside lock.
+    const auto snap = snapshotStore.readLatestAny();
+    if (!snap)
+        return nil(env);
+    napi_value buf = copySnapshotToBuffer(env, *snap, args[0], argc >= 1);
+#if HMDESK_PERF_OBS
+    const int64_t sUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - snapStart).count();
+    std::lock_guard<std::mutex> pl(perfStateLock);
+    perfSnapshotHist.record(sUs);
+#else
+    (void)snapStart;
+#endif
+    return buf;
+}
+
+napi_value ReadFrameSnapshot(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3]{};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    double afterGenD = 0, afterSeqD = 0;
+    if (argc < 2 || napi_get_value_double(env, args[0], &afterGenD) != napi_ok ||
+        napi_get_value_double(env, args[1], &afterSeqD) != napi_ok || afterGenD < 0 || afterSeqD < 0) {
+        return nil(env);
+    }
+    const auto snapStart = Clock::now();
+    const uint64_t afterGen = static_cast<uint64_t>(afterGenD);
+    const uint64_t afterSeq = static_cast<uint64_t>(afterSeqD);
+    // Immutable shared_ptr retrieved under O(1) lock; copy + N-API object creation run lock-free.
+    const auto snap = snapshotStore.readLatest(afterGen, afterSeq);
+    if (!snap)
+        return nil(env);
+    napi_value rgba = copySnapshotToBuffer(env, *snap, args[2], argc >= 3);
+    napi_valuetype rgbaType = napi_undefined;
+    if (napi_typeof(env, rgba, &rgbaType) != napi_ok || rgbaType == napi_undefined)
+        return nil(env);
+
+    napi_value obj = nullptr;
+    if (napi_create_object(env, &obj) != napi_ok || !obj)
+        return nil(env);
+    napi_set_named_property(env, obj, "generation", num(env, static_cast<double>(snap->generation)));
+    napi_set_named_property(env, obj, "seq", num(env, static_cast<double>(snap->seq)));
+    napi_set_named_property(env, obj, "width", num(env, snap->width));
+    napi_set_named_property(env, obj, "height", num(env, snap->height));
+    napi_set_named_property(env, obj, "previewW", num(env, snap->previewW));
+    napi_set_named_property(env, obj, "previewH", num(env, snap->previewH));
+    napi_set_named_property(env, obj, "rgba", rgba);
+#if HMDESK_PERF_OBS
+    const int64_t sUs =
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - snapStart).count();
+    std::lock_guard<std::mutex> pl(perfStateLock);
+    perfSnapshotHist.record(sUs);
+#else
+    (void)snapStart;
+#endif
+    return obj;
+}
+
+napi_value ReportUiSubmit(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value args[1]{};
+    bool ok = false;
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc == 1 && napi_get_value_bool(env, args[0], &ok) == napi_ok) {
+        if (ok) {
+            perfUiSubmitted.fetch_add(1);
+            const auto now = Clock::now();
+            if (!perfFirstSubLogged.exchange(true)) {
+                perf::emitEvent(perfRunId, "controller", "ui", perfGen.load(), 0, "first_submitted",
+                                perf::nowUsSince(perfOrigin));
+            }
+#if HMDESK_PERF_OBS
+            std::lock_guard<std::mutex> pl(perfStateLock);
+            if (perfHasPrevSubmit) {
+                const int64_t gapUs =
+                    std::chrono::duration_cast<std::chrono::microseconds>(now - perfPrevSubmitAt).count();
+                perfSubmitGapHist.record(gapUs);
+            }
+            perfPrevSubmitAt = now;
+            perfHasPrevSubmit = true;
+#else
+            (void)now;
+#endif
+        } else {
+            perfSubmitError.fetch_add(1);
+        }
+    }
+    return nil(env);
+}
+
+napi_value SetRenderSurface(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value a[3]{};
+    std::string idStr;
+    int32_t w = 0, h = 0;
+    napi_get_cb_info(env, info, &argc, a, nullptr, nullptr);
+    uint64_t surfaceId = 0;
+    if (argc != 3 || !readString(env, a[0], idStr, 32) || !hm_ctrl::parseSurfaceId(idStr.c_str(), surfaceId) ||
+        napi_get_value_int32(env, a[1], &w) != napi_ok || napi_get_value_int32(env, a[2], &h) != napi_ok) {
+        surfaceRenderer.detach(0);
+        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+        activeLowLatency.store(false);
+        surfaceChangeSeq.fetch_add(1);
+        if (running.load()) {
+            ctrl_refresh();
+        }
+        return boolean(env, false);
+    }
+    uint64_t gen = 0;
+    bool replaced = false;
+    const bool ok = surfaceRenderer.attach(surfaceId, w, h, &gen, &replaced);
+    if (!ok) {
+        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+        activeLowLatency.store(false);
+        surfaceChangeSeq.fetch_add(1);
+        if (running.load()) {
+            ctrl_refresh();
+        }
+        return boolean(env, false);
+    }
+    if (replaced) {
+        surfaceChangeSeq.fetch_add(1);
+    }
+    return boolean(env, true);
+}
+
+napi_value ClearRenderSurface(napi_env env, napi_callback_info) {
+    surfaceRenderer.detach(0);
+    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+    activeLowLatency.store(false);
+    surfaceChangeSeq.fetch_add(1);
+    if (running.load()) {
+        ctrl_refresh();
+    }
+    return nil(env);
+}
+
+napi_value SetRenderPath(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value a[1]{};
+    int32_t path = 0;
+    napi_get_cb_info(env, info, &argc, a, nullptr, nullptr);
+    if (argc != 1 || napi_get_value_int32(env, a[0], &path) != napi_ok ||
+        (path != hm_ctrl::kRenderPathPixelMap && path != hm_ctrl::kRenderPathDecoderSurface)) {
+        return boolean(env, false);
+    }
+    renderPathPref.store(path);
+    if (path == hm_ctrl::kRenderPathPixelMap) {
+        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+        activeLowLatency.store(false);
+    }
+    surfaceChangeSeq.fetch_add(1);
+    if (running.load()) {
+        ctrl_refresh();
+    }
+    return boolean(env, true);
 }
 
 napi_value Refresh(napi_env env, napi_callback_info) {
@@ -554,6 +1087,11 @@ bool hm::bindController(napi_env env, napi_value exports) {
         {"status", nullptr, Status, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"text", nullptr, Text, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readFrame", nullptr, ReadFrame, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"readFrameSnapshot", nullptr, ReadFrameSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"reportUiSubmit", nullptr, ReportUiSubmit, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setRenderSurface", nullptr, SetRenderSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"clearRenderSurface", nullptr, ClearRenderSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setRenderPath", nullptr, SetRenderPath, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"refresh", nullptr, Refresh, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setOptions", nullptr, SetOptions, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"sendClipboard", nullptr, SendClipboard, nullptr, nullptr, nullptr, napi_default, nullptr},
