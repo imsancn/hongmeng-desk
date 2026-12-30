@@ -1,6 +1,7 @@
 {
   "module": {
     "name": "entry",
+    "description": "$string:app_description",
     "type": "entry",
     "mainElement": "EntryAbility",
     "deviceTypes": [
@@ -18,6 +19,7 @@
     "abilities": [
       {
         "name": "EntryAbility",
+        "description": "$string:app_description",
         "launchType": "singleton",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "icon": "$media:layered_image",

@@ -31,7 +31,7 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const NO_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const VIDEO_QUEUE_CAP: usize = 32;
 const VIDEO_QUEUE_SOFT_CAP: usize = 10;
-const UNATTENDED_CODE_LEN: usize = 8;
+const UNATTENDED_CODE_LEN: usize = 6;
 const OUT_QUEUE_CAP: usize = 128;
 
 // Values are part of the native ABI.
@@ -400,6 +400,12 @@ impl CtrlState {
 
     fn enqueue(&mut self, body: Body) -> bool {
         self.enqueue_after(Duration::ZERO, body)
+    }
+
+    fn clear_clipboard_text(&mut self) {
+        self.incoming = None;
+        self.text_skipped = false;
+        self.outgoing.retain(|(_, body)| !matches!(body, Body::Clipboard(_)));
     }
 
     pub(crate) fn enqueue_after(&mut self, delay: Duration, body: Body) -> bool {
@@ -919,7 +925,7 @@ impl CtrlSession {
                 kb_perm: if unattended { 0 } else { -1 },
                 clip_perm: if unattended { 0 } else { -1 },
                 read_only: cfg.read_only,
-                clipboard: cfg.clip_enabled && encrypted_mode && !unattended,
+                clipboard: cfg.clip_enabled && encrypted_mode,
                 incoming: None,
                 text_skipped: false,
                 password: cfg.password,
@@ -1077,12 +1083,9 @@ impl CtrlSession {
             if s.stopped {
                 return false;
             }
-            let clip_effective = clip_enabled && s.encrypted && !self.unattended;
-            s.read_only = read_only;
-            s.clipboard = clip_effective;
+            let clip_effective = clip_enabled && s.encrypted;
             if !clip_effective {
-                s.incoming = None;
-                s.text_skipped = false;
+                s.clear_clipboard_text();
             }
             if s.phase == CtrlPhase::Streaming {
                 let mut misc = m::Misc::new();
@@ -1107,9 +1110,13 @@ impl CtrlSession {
                     .into(),
                     ..Default::default()
                 });
-                s.enqueue(Body::Misc(misc));
+                if !s.enqueue(Body::Misc(misc)) {
+                    return false;
+                }
                 notify = true;
             }
+            s.read_only = read_only;
+            s.clipboard = clip_effective;
         }
         if notify {
             self.out_cv.notify_one();
@@ -1131,11 +1138,13 @@ impl CtrlSession {
             {
                 return false;
             }
-            s.enqueue(Body::Clipboard(m::Clipboard {
+            if !s.enqueue(Body::Clipboard(m::Clipboard {
                 format: m::ClipboardFormat::Text.into(),
                 content: Bytes::copy_from_slice(text.as_bytes()),
                 ..Default::default()
-            }));
+            })) {
+                return false;
+            }
         }
         self.out_cv.notify_one();
         true
@@ -1704,10 +1713,9 @@ fn handle_message(
                         st.kb_perm = i32::from(pi.enabled);
                     }
                     Ok(Permission::Clipboard) => {
-                        st.clip_perm = i32::from(pi.enabled && !s.unattended);
+                        st.clip_perm = i32::from(pi.enabled && st.encrypted);
                         if st.clip_perm == 0 {
-                            st.incoming = None;
-                            st.text_skipped = false;
+                            st.clear_clipboard_text();
                         }
                     }
                     _ => {}

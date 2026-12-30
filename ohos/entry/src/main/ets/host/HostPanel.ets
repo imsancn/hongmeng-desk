@@ -7,7 +7,7 @@ import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
 import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
 import { INK, BODY, MUTED, PAPER, WASH, TEAL, SOFT, RED, LINE, iconTint } from '../shared/Colors'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, TextAction } from '../shared/UiParts'
+import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 @Component
@@ -214,8 +214,8 @@ export struct HostPanel {
       if (next.grant === 2) { this.notify('系统键鼠授权已确认。开启前仍可改为只读。') }
       if (next.grant === 0) { this.notify('未授权键鼠，可以只读方式开启。') }
     }
+    if (next.clipboard === 0 || next.sessions !== this.state.sessions) { this.compose = '' }
     if (next.phase === Phase.Sharing) {
-      if (next.clipboard === 0 && this.state.clipboard === 1) { this.compose = '' }
       const now = Date.now()
       if (this.lastSample && now - this.lastSample >= 1000) {
         const elapsed = now - this.lastSample
@@ -318,7 +318,8 @@ export struct HostPanel {
 
   private clipToggle(): void {
     this.compose = ''
-    if (!native.clipboard(this.state.clipboard === 0)) { this.notify('当前会话无法开启文本交换。', true) }
+    const enabled = this.state.unattended === 1 ? this.state.clipboardPregranted : this.state.clipboard
+    if (!native.clipboard(enabled === 0)) { this.notify('当前会话无法开启文本交换。', true) }
     this.refresh()
   }
 
@@ -428,12 +429,16 @@ export struct HostPanel {
     Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column,
       alignItems: this.wide ? ItemAlign.Center : ItemAlign.Start, justifyContent: FlexAlign.SpaceBetween }) {
       Text('值守时长').fontSize(14).fontColor(BODY)
-      Column() {
-        ChoiceBar({ labels: DURATION_NAMES, selected: this.durationIndex,
+      Column({ space: 4 }) {
+        ChoiceBar({ labels: DURATION_NAMES.slice(0, 3), selected: this.durationIndex,
           onSelect: (index: number) => { this.durationIndex = index } })
+        ChoiceBar({ labels: DURATION_NAMES.slice(3), selected: this.durationIndex - 3,
+          onSelect: (index: number) => { this.durationIndex = index + 3 } })
       }.width(this.wide ? '84%' : '100%').margin({ top: this.wide ? 0 : 6 })
     }.width('100%')
-    PanelNote({ text: '请先核实对方身份。授权后，指定主控可在时限内多次接入。' })
+    PanelNote({ text: DURATIONS[this.durationIndex] === -1 ?
+      '永久有效的授权没有倒计时。锁屏、熄屏、退出应用或结束值守会使访问码失效。' :
+      '请先核实对方身份。授权后，指定主控可在时限内多次接入。' })
   }
 
   @Builder
@@ -464,7 +469,7 @@ export struct HostPanel {
       }
       if (this.unattended && this.showSettings) {
         PanelNote({ text: this.method === Method.Lan ?
-          '原版 Windows RustDesk 可用本机 IP、端口和 8 位访问码接入。仅限可信局域网，画面未加密。' :
+          '原版 Windows RustDesk 可用本机 IP、端口和 6 位访问码接入。仅限可信局域网，画面未加密。' :
           (this.method === Method.Pinned ? '仅支持 HMDesk 加密直连，无需服务器。' :
             '原版 RustDesk 和 HMDesk 可通过自建服务器使用设备 ID 加密连接。') })
       }
@@ -508,7 +513,7 @@ export struct HostPanel {
         .onClick(() => { this.copy(this.publicKey) })
     }
     Column({ space: 8 }) {
-      Text('本次访问码 · 8 位').fontSize(14).fontColor('#B7D3E1')
+      Text('本次访问码 · 6 位').fontSize(14).fontColor('#B7D3E1')
       Row({ space: 10 }) {
         Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
           .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor('#79E6C7').layoutWeight(1)
@@ -520,7 +525,7 @@ export struct HostPanel {
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '有效时长', value: DURATION_NAMES[this.durationIndex] })
     PanelNote({ text: this.method === Method.Lan ?
-      '原版 RustDesk 直接连接上方本机地址，在密码框输入 8 位访问码即可（未加密，仅限可信局域网）。' :
+      '原版 RustDesk 直接连接上方本机地址，在密码框输入 6 位访问码即可（未加密，仅限可信局域网）。' :
       '主控连接本机时，在密码框输入上方访问码。请通过可信渠道传递，不要在被控电脑上保存。' })
     Row({ space: 8 }) {
       Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.acknowledged).selectedColor(TEAL).width(20).height(20)
@@ -538,7 +543,7 @@ export struct HostPanel {
   LeaseReady() {
     PanelHeading({ text: '选择本次权限' })
     PanelNote({ text: '系统采屏已启动，目前尚未开放网络。开启后，在有效期内通过验证的主控可以直接连接和重连。' })
-    PanelNote({ text: '请保持本机亮屏且已解锁。授权时长是上限，系统自动熄屏或锁屏也会提前结束。' })
+    PanelNote({ text: '请保持本机亮屏且已解锁。系统自动熄屏或锁屏会结束本轮授权。' })
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '有效时长', value: DURATION_NAMES[this.durationIndex] })
     DetailRow({ label: '键鼠权限', value: this.state.grant === 2 ? '已获系统授权' : (this.state.grant === 1 ? '等待系统确认' : '只读') })
@@ -547,6 +552,19 @@ export struct HostPanel {
       .backgroundColor(SOFT).fontColor(TEAL).onClick(() => { this.control() })
     PanelNote({ text: this.state.grant === 2 ? '主控可以操作键盘和鼠标，包含其他可见应用。收回后本次不能重新授予。' :
       '保持只读时，对方只能查看主屏，无法操作键盘和鼠标。' })
+    if (this.method !== Method.Lan) {
+      Row({ space: 8 }) {
+        Checkbox().select(this.state.clipboardPregranted === 1).selectedColor(TEAL)
+          .accessibilityText('允许共享文本剪贴板')
+          .onChange((checked: boolean) => {
+            if (!native.clipboard(checked)) { this.notify('无法更改剪贴板权限。', true) }
+            this.refresh()
+          })
+        Text('允许共享文本剪贴板（可选）').fontSize(15).fontColor(BODY).layoutWeight(1)
+          .onClick(() => { this.clipToggle() })
+      }.width('100%')
+      PanelNote({ text: '主控须开启交换。双方手动发送和复制文本，每条最多 8 KiB。' })
+    }
     Button(this.state.grant === 2 ? '开启无人值守 · 允许键鼠' : '开启无人值守 · 只读', { type: ButtonType.Normal })
       .enabled(this.state.grant !== 1).width('100%').height(48).fontSize(16).borderRadius(10)
       .backgroundColor(this.state.grant === 2 ? '#984513' : TEAL).onClick(() => { this.activate() })
@@ -576,7 +594,8 @@ export struct HostPanel {
     if (this.method !== Method.Lan) { DetailRow({ label: '本机设备 ID', value: this.deviceId }) }
     if (this.method !== Method.Relay) { DetailRow({ label: '本机地址', value: this.address() }) }
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
-    DetailRow({ label: '授权剩余', value: timeLeft(this.state.leaseSeconds) })
+    DetailRow({ label: this.state.leaseSeconds === -1 ? '授权期限' : '授权剩余',
+      value: timeLeft(this.state.leaseSeconds) })
     DetailRow({ label: '键鼠权限', value: this.state.pregranted === 1 ?
       (this.state.control === 1 ? '正在生效' : '已预授权') : '只读' })
     if (this.state.pregranted === 1) {
@@ -591,7 +610,13 @@ export struct HostPanel {
     if (this.state.inputLimit !== 0) {
       PanelNote({ text: this.state.inputLimit === 1 ? '服务器要求只读。' : '主控已选择只读。' })
     }
-    PanelNote({ text: '剪贴板已关闭。锁屏、熄屏、关闭窗口或到期都会结束本次授权。' })
+    if (this.state.phase === Phase.Sharing) {
+      this.ClipboardAccess()
+    } else if (this.state.clipboardPregranted === 1) {
+      Button('收回剪贴板权限').fontSize(14).backgroundColor(SOFT).fontColor(TEAL)
+        .onClick(() => { this.clipToggle() })
+    }
+    PanelNote({ text: '锁屏、熄屏、关闭窗口或到期都会结束本次授权。' })
   }
 
   @Builder
@@ -680,13 +705,7 @@ export struct HostPanel {
             .enabled(this.state.sent > 0).fontColor(PAPER).backgroundColor(this.state.grant === 0 ? TEAL : '#A04D16')
             .onClick(() => { this.control() })
         }
-        if (this.state.encrypted === 1 && this.state.clipLimit !== 0) {
-          PanelNote({ text: this.state.clipLimit === 1 ? '服务器限制了剪贴板交换。' : '对方已关闭剪贴板交换。' })
-        } else if (this.state.encrypted === 1) {
-          this.Clipboard()
-        } else {
-          PanelNote({ text: '未加密直连不提供剪贴板交换。' })
-        }
+        this.ClipboardAccess()
       }
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -703,6 +722,21 @@ export struct HostPanel {
   }
 
   @Builder
+  ClipboardAccess() {
+    if (this.state.encrypted !== 1) {
+      PanelNote({ text: '未加密直连不提供剪贴板交换。' })
+    } else if (this.state.clipLimit !== 0) {
+      PanelNote({ text: this.state.clipLimit === 1 ? '服务器限制了剪贴板交换。' : '等待主控开启剪贴板交换。' })
+      if (this.state.clipboardPregranted === 1) {
+        Button('收回剪贴板权限').fontSize(14).backgroundColor(SOFT).fontColor(TEAL)
+          .onClick(() => { this.clipToggle() })
+      }
+    } else {
+      this.Clipboard()
+    }
+  }
+
+  @Builder
   Clipboard() {
     Row({ space: 8 }) {
       Text('文本剪贴板').fontSize(15).fontColor(INK).layoutWeight(1)
@@ -716,6 +750,8 @@ export struct HostPanel {
         .fontSize(15).height(72).maxLength(8192).backgroundColor(WASH).borderRadius(10)
         .onChange((v: string) => { this.compose = v })
       Row({ space: 8 }) {
+        PasteTextButton({ onPaste: (text: string) => { this.compose = text },
+          onError: (message: string) => { this.notify(message, true) } })
         Button('发送文本').fontSize(14).backgroundColor(TEAL).enabled(this.compose.length > 0)
           .onClick(() => {
             if (native.sendText(this.compose)) { this.compose = ''; this.notify('文本已加入发送队列。') }
@@ -753,7 +789,7 @@ export struct HostPanel {
         PanelNote({ text: '以上是本机发送统计，实际显示效果以对方画面为准。' })
       } else if (this.state.unattended === 1) {
         Divider().color(LINE)
-        PanelNote({ text: this.state.leaseSeconds > 0 ? '每次接入均重新验证。重连不延长授权，累计验证失败 5 次将关闭。' :
+        PanelNote({ text: this.state.leaseSeconds !== 0 ? '每次接入均重新验证。重连不延长授权，累计验证失败 5 次将关闭。' :
           '开启前不联网。系统采屏授权和键鼠授权都由你在本机确认。' })
       } else {
         Divider().color(LINE)
@@ -781,12 +817,12 @@ export struct HostPanel {
       Column({ space: 1 }) {
         Text(this.state.unattended === 1 ? stageTitle(this.state) : PHASES[this.state.phase])
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor(TEAL)
-        Text(timeLeft(this.state.leaseSeconds > 0 ? this.state.leaseSeconds : this.state.remaining)).fontSize(13).fontColor(BODY)
+        Text(timeLeft(this.state.leaseSeconds !== 0 ? this.state.leaseSeconds : this.state.remaining)).fontSize(13).fontColor(BODY)
       }.alignItems(HorizontalAlign.End)
       Button() {
         Row({ space: 6 }) {
           Image($r('app.media.ic_disconnect')).width(15).height(15).colorFilter(iconTint(PAPER))
-          Text(this.state.unattended === 1 ? (this.state.leaseSeconds > 0 ? '结束值守' : '取消准备') :
+          Text(this.state.unattended === 1 ? (this.state.leaseSeconds !== 0 ? '结束值守' : '取消准备') :
             (this.state.phase >= Phase.Capturing ? '停止共享' : '结束邀请'))
             .fontSize(15).fontColor(PAPER)
         }.alignItems(VerticalAlign.Center)

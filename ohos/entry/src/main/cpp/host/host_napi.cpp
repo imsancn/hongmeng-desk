@@ -220,6 +220,7 @@ napi_value Status(napi_env env, napi_callback_info) {
     put("clipLimit", s.clipLimit);
     put("unattended", s.unattended);
     put("pregranted", s.pregranted);
+    put("clipboardPregranted", s.clipboardPregranted);
     put("leaseSeconds", s.leaseSeconds);
     put("sessions", s.sessions);
     put("denied", s.denied);

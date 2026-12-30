@@ -3,6 +3,7 @@ import { controller, host } from 'libentry.so'
 import { HostPanel } from '../host/HostPanel'
 import { ControllerPanel } from '../controller/ControllerPanel'
 import { AddressBookPanel } from '../shared/AddressBookPanel'
+import { AboutButton } from '../shared/AboutButton'
 import { OpenRequest, DeskPage } from '../shared/DeskStore'
 import { BODY, INK, LINE, PAPER, SOFT, TEAL, WASH, iconTint } from '../shared/Colors'
 import { ChoiceBar, TextAction } from '../shared/UiParts'
@@ -86,19 +87,29 @@ struct Index {
   @Builder
   Sidebar() {
     Column({ space: 6 }) {
-      this.Brand()
-      Column({ space: 6 }) {
-        this.Tabs()
-      }.width('100%').margin({ top: 24 })
-    }.width(188).height('100%').padding({ top: 22, left: 14, right: 14 })
+      Scroll() {
+        Column({ space: this.tiny ? 8 : 30 }) {
+          this.Brand()
+          Column({ space: 6 }) {
+            this.Tabs()
+          }.width('100%')
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+      Divider().color(LINE)
+      AboutButton()
+    }.width(188).height('100%').padding({ top: this.tiny ? 8 : 22, left: 14, right: 14, bottom: 10 })
       .alignItems(HorizontalAlign.Start).backgroundColor(WASH)
       .border({ width: { right: 1 }, color: LINE })
   }
 
   @Builder
   Topbar() {
-    Row() {
-      this.Tabs()
+    Row({ space: 6 }) {
+      Row() {
+        this.Tabs()
+      }.layoutWeight(1).justifyContent(FlexAlign.SpaceBetween)
+      Divider().vertical(true).height(18).color(LINE)
+      AboutButton({ compact: true })
     }.width('100%').padding({ left: 10, right: 10, top: 5, bottom: 5 })
       .justifyContent(FlexAlign.SpaceBetween).backgroundColor(WASH)
       .border({ width: { bottom: 1 }, color: LINE })
@@ -161,7 +172,11 @@ struct Index {
     if (this.page === DeskPage.Share) {
       Row() {
         TextAction({ label: '‹  返回远程协助', color: BODY, onPress: () => { this.open(DeskPage.Control) } })
-      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, top: this.short ? 3 : 14 })
+        if (this.compact) {
+          Blank()
+          AboutButton({ compact: true })
+        }
+      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 10, top: this.short ? 3 : 14 })
     } else if (this.section() === DeskPage.Standby) {
       Column() {
         ChoiceBar({ labels: ['本机值守', '连接值守设备'], selected: this.page === DeskPage.Standby ? 0 : 1,

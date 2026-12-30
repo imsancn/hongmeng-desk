@@ -14,6 +14,7 @@ struct HostStatus {
     int32_t leaseSeconds;
     uint32_t sessions, denied;
     int32_t lastIssue, retrySeconds;
+    uint8_t clipboardPregranted;
 };
 struct InputEvent {
     int32_t kind, code, x, y;

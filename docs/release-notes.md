@@ -1,17 +1,29 @@
-# HMDesk 1.0.2 正式版说明
+# HMDesk 1.1.0 正式版说明
 
 | 项目 | 信息 |
 | --- | --- |
 | 应用名称 | HMDesk（KaihongOS 远程桌面） |
-| 版本号 / Version Code | `1.0.2` / `10002` |
+| 版本号 / Version Code | `1.1.0` / `10100` |
+| 构建日期 | 在「关于 HMDesk」的「软件说明」中查看，按北京时间记录，与该包清单的 `buildDate` 一致 |
 | 应用包名 | `org.hmdesk.host`（统一单包，含主控与被控双角色） |
 | 目标平台 | KaihongOS 6.1 物理 PC（OpenHarmony API 23，`x86_64`） |
 | 权限声明 | 仅 `ohos.permission.INTERNET` |
 | 协议兼容 | RustDesk 1.5.5 桌面协议 · 自建 `hbbs / hbbr` 1.1.16 |
 | 开源许可 | `AGPL-3.0-only` |
-| 交付形态 | `HMDesk-1.0.2-api23-x86_64-debug.hap`（本地 `out\`，不入库） |
+| 交付形态 | `HMDesk-1.1.0-api23-x86_64-debug.hap`（本地 `out\`，不入库） |
 
 > 正式版文档反映当前仓库已合入的架构与功能实现。物理 PC 真机回归、Windows RustDesk 1.5.5 互通、自建中继及 1080p 连续性能数据仍以[统一验收清单](acceptance.md)与[主控端验收清单](controller-acceptance.md)的实际记录为准。
+
+---
+
+## 版本演进：1.1.0 更新内容
+
+1. **「关于 HMDesk」与构建日期展示**：新增宽/窄窗统一「关于」入口（`AboutButton.ets` / `AboutDialog`），展示版本、构建号、按北京时间注入的 `BUILD_DATE`、包名、构建类型与目标 API，并提供使用指南与脱敏「复制版本信息」。
+2. **无人值守体验与选项扩展**：
+   - 访问码调整为系统随机 **6 位**（3+3 分组展示，输入免空格），进入采屏前明文立即清零。
+   - 授权时长新增 **24 小时 / 7 天 / 永久有效**（永久有效仅取消时间上限，锁屏、熄屏、退出或手动结束仍立即失效）。
+   - 公钥直连与自建中继的无人值守加密会话支持手动双向纯文本剪贴板（默认关闭，上限 8 KiB）。
+3. **构建与校验增强**：`Build-App.ps1` 与 `hvigorfile.ts` 自动按北京时间生成并写入 `BUILD_DATE`，`App-Inputs.ps1` 与 `Sign-App.ps1` 在打包和签名阶段核对 `AboutDialog` 与 `buildDate`。
 
 ---
 
@@ -34,8 +46,8 @@ HMDesk 1.0.2 完成了双包合一、交互重构、原生媒体流水线加固�
    - 通过 `tools/Build-App.ps1` 提供 `-CapturePath`（`AutoCpu` / `GlReadback` / `EncoderSurface` / `GpuBlit`）、`-GpuBlitSwapRb`、`-RenderPath`（`PixelMap` / `DecoderSurface`）、`-DecLowLatency`、`-AdaptBitrate`（`bitrate_ctrl.h`）、`-IdleThrottle`（`idle_throttle.h`）与 `-QueueAgePolicy`（Cargo 特性）。
    - 详见[构建说明](build.md#媒体与性能构建开关)。
 5. **无人值守能力增强**：
-   - 访问码调整为系统随机 **8 位**（4+4 分组展示，输入免空格），进入采屏前明文立即清零。
-   - 在 **公钥直连** 与 **自建中继**（均强制 `KX v1`）基础上，新增经机主显式勾选可信局域网确认的 **局域网直连** 无人值守模式，方便与原版 Windows RustDesk 直接输入 `IP:端口` + 8 位访问码互通。
+   - 访问码调整为系统随机 **6 位**（3+3 分组展示，输入免空格），进入采屏前明文立即清零。
+   - 在 **公钥直连** 与 **自建中继**（均强制 `KX v1`）基础上，新增经机主显式勾选可信局域网确认的 **局域网直连** 无人值守模式，方便与原版 Windows RustDesk 直接输入 `IP:端口` + 6 位访问码互通。
    - 保留硬性护栏：默认只读、禁剪贴板、30 分钟 / 2 小时 / 8 小时有限租期、锁屏/熄屏/隐私场景自动撤销、累计 5 次验证失败熔断、最近 16 条脱敏审计记录。
 6. **测试与工程可复现性**：
    - 扩展 Rust 核心测试（协议、加密、会话、主控、无人值守、双角色互斥）。

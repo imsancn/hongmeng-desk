@@ -227,7 +227,9 @@ try {
     Copy-Item -Path "$cpp\types\libentry\*" -Destination $mod
     Set-Location -LiteralPath $project
     Write-Utf8NoBom (Join-Path $project 'local.properties') ("sdk.dir=" + $sdk.Replace('\','/'))
+    $buildDate = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
     $tasks = @($hvigor,'--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug',
+        '-p',"hmdeskBuildDate=$buildDate",
         'default@GeneratePkgModuleJson','default@ProcessCompiledResources','default@DoNativeStrip',
         'default@BuildJS','default@CompileArkTS','default@MakePackInfo','default@SyscapTransform',
         'default@GeneratePkgSdkInfo','--no-daemon','--no-parallel')
@@ -258,7 +260,7 @@ try {
 
     Copy-Item -LiteralPath $stripped -Destination $lib
     $final = Join-Path $art "HMDesk-$version-api23-x86_64-unsigned.hap"
-    Confirm-AppPackage $unsigned $identity
+    Confirm-AppPackage $unsigned $identity $buildDate
     $changed = @(Get-AppChanges $before (Get-AppInputs $root))
     if ($changed.Count) {
         $changed | Format-Table | Out-Host
@@ -266,7 +268,7 @@ try {
     }
     Copy-Item -LiteralPath $unsigned -Destination $final
     $report = [ordered]@{
-        format=2; createdUtc=[DateTimeOffset]::UtcNow.ToString('o'); version=$version
+        format=2; createdUtc=[DateTimeOffset]::UtcNow.ToString('o'); buildDate=$buildDate; version=$version
         versionCode=$identity.versionCode; bundle=$identity.bundleName; api=23; abi='x86_64'
         features=@('host','controller'); buildOptions=$buildOptions; sources=$before
         unsigned=[ordered]@{ file=[IO.Path]::GetFileName($final); bytes=(Get-Item -LiteralPath $final).Length

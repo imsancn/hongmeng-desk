@@ -92,6 +92,9 @@ pub(crate) fn verify_and_write_video<S: VideoFrameSink>(
             }
         }
         s.sent += 1;
+        if s.sent == 1 && s.lease.is_some() {
+            s.set_clipboard(true);
+        }
         s.bytes += bytes;
         s.perf.tx_ok = s.perf.tx_ok.saturating_add(1);
         s.perf.tx_bytes = s.perf.tx_bytes.saturating_add(bytes);
@@ -232,8 +235,10 @@ fn peer_options(s: &mut State, options: &m::OptionMessage) {
     if s.input_limit != Restriction::None {
         s.revoke_input();
     }
-    if s.clip_limit != Restriction::None {
-        s.set_clipboard(false);
+    if s.clip_limit != Restriction::None && s.clipboard {
+        s.authorize_clipboard(false);
+    } else if s.clip_limit == Restriction::None && s.lease.is_some() && s.sent > 0 {
+        s.set_clipboard(true);
     }
 }
 

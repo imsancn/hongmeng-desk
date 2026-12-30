@@ -22,8 +22,12 @@ fn host(encrypted: bool) -> Host {
 }
 
 fn ready() -> (Host, Zeroizing<String>) {
+    ready_for(30)
+}
+
+fn ready_for(minutes: i32) -> (Host, Zeroizing<String>) {
     let h = host(true);
-    h.prepare_unattended(SELECTOR, 30).unwrap();
+    h.prepare_unattended(SELECTOR, minutes).unwrap();
     let pw = h.lock().password.clone();
     assert_eq!(pw.len(), ACCESS_CODE_LEN);
     assert!(!h.approve());
@@ -44,7 +48,7 @@ fn ready() -> (Host, Zeroizing<String>) {
 }
 
 #[test]
-fn valid_selector_and_finite_term_required_for_lan_and_encrypted() {
+fn valid_selector_and_supported_term_required_for_lan_and_encrypted() {
     for encrypted in [false, true] {
         let h = host(encrypted);
         for id in [
@@ -57,13 +61,13 @@ fn valid_selector_and_finite_term_required_for_lan_and_encrypted() {
         ] {
             assert_eq!(h.prepare_unattended(id, 30), Err(Failure::AccessConfig));
         }
-        for minutes in [-1, 0, 31, 600] {
+        for minutes in [-2, 0, 31, 600, 10081] {
             assert_eq!(
                 h.prepare_unattended(SELECTOR, minutes),
                 Err(Failure::AccessConfig)
             );
         }
-        for minutes in [30, 120, 480] {
+        for minutes in [30, 120, 480, 1440, 10080, PERMANENT_MINUTES] {
             let h = host(encrypted);
             h.prepare_unattended(SELECTOR, minutes).unwrap();
             assert_eq!(h.lock().phase, Phase::Setup);
@@ -71,6 +75,34 @@ fn valid_selector_and_finite_term_required_for_lan_and_encrypted() {
             assert!(!h.rotate());
         }
     }
+}
+
+#[test]
+fn extended_terms_expire_at_the_selected_deadline_and_permanent_survives_reconnect() {
+    for (minutes, days) in [(1440, 1), (10080, 7)] {
+        let (h, _) = ready_for(minutes);
+        assert!(h.activate(false));
+        let mut s = h.lock();
+        let lease = s.lease.as_mut().unwrap();
+        let term = Duration::from_secs(days * 86400);
+        assert_eq!(lease.duration, term);
+        lease.start = Some((Instant::now(), SystemTime::now() - term));
+        drop(s);
+        assert_eq!(h.check(), Err(Failure::LeaseExpired));
+    }
+
+    let (h, _) = ready_for(PERMANENT_MINUTES);
+    assert!(h.activate(false));
+    let mut s = h.lock();
+    s.transition(Phase::Waiting);
+    s.lease.as_mut().unwrap().start =
+        Some((Instant::now(), SystemTime::now() - Duration::from_secs(365 * 86400)));
+    assert_eq!(s.remaining(), Duration::MAX);
+    assert!(s.return_to_standby(Failure::Disconnected).is_ok());
+    assert_eq!(s.remaining(), Duration::MAX);
+    drop(s);
+    h.finish(Failure::None);
+    assert!(h.lock().remaining().is_zero());
 }
 
 #[test]
@@ -213,7 +245,7 @@ fn until(message: &str, check: impl Fn() -> bool) {
 
 #[test]
 fn invalid_unattended_access_code_lengths_rejected() {
-    for bad_len in [0, 6, 7, 9, 20] {
+    for bad_len in [0, 5, 7, 8, 20] {
         let cfg = CtrlConfig {
             mode: CtrlMode::parse(0, "127.0.0.1", "", "", "").unwrap(),
             password: Zeroizing::new("2".repeat(bad_len)),
@@ -239,6 +271,7 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
     h.capture_started();
     assert!(!h.submit(Codec::H264, b"probe", 0, true));
     assert_eq!(h.lock().phase, Phase::Ready);
+    assert!(!h.lock().authorize_clipboard(true));
     assert!(h.activate(true));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -271,6 +304,9 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
             st.phase == CtrlPhase::Streaming as i32 && st.rx == 1 && h.lock().sent == 1
         });
         assert_eq!(ctrl.status().encrypted, 0);
+        assert!(ctrl.set_options(false, true));
+        assert!(!ctrl.send_clipboard("LAN"));
+        assert!(!h.lock().authorize_clipboard(true));
         assert_eq!(h.lock().lease.as_ref().unwrap().sessions, n);
         if n == 1 {
             assert!(h.lock().set_input(true));
@@ -317,6 +353,7 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
 fn encrypted_reconnect_has_no_prior_pixels_or_input_after_revocation() {
     let (h, pw) = ready();
     let h = Arc::new(h);
+    assert!(h.lock().authorize_clipboard(true));
     assert!(h.activate(true));
     let original = h.lock().lease.as_ref().unwrap().start;
     let public_key = crypto::encode_rs_pk(&h.identity.pk);
@@ -337,7 +374,7 @@ fn encrypted_reconnect_has_no_prior_pixels_or_input_after_revocation() {
                 password: pw.clone(),
                 decoder_pref: 0,
                 read_only: false,
-                clip_enabled: true,
+                clip_enabled: false,
             },
             SELECTOR,
         )
@@ -359,7 +396,44 @@ fn encrypted_reconnect_has_no_prior_pixels_or_input_after_revocation() {
         });
         assert_eq!(ctrl.status().kx_version, 1);
         assert_eq!(ctrl.pop_video().unwrap().data, picture.as_bytes());
-        assert!(!h.lock().set_clipboard(true));
+        assert!(!h.lock().clipboard);
+        assert!(!ctrl.send_clipboard("未开启"));
+        assert!(ctrl.set_options(false, true));
+        until("clipboard permitted", || ctrl.status().clip_perm == 1);
+        assert!(ctrl.send_clipboard("你好"));
+        until("host received clipboard", || h.lock().incoming.is_some());
+        assert_eq!(h.lock().incoming.as_deref().unwrap().as_str(), "你好");
+        h.lock().outgoing = Some(Zeroizing::new("回复".to_owned()));
+        h.tx_cv.notify_one();
+        until("controller received clipboard", || ctrl.status().text == 1);
+        assert_eq!(ctrl.take_incoming_text().unwrap().as_str(), "回复");
+        assert!(!ctrl.send_clipboard(&"a".repeat(crate::host::MAX_TEXT + 1)));
+        if n == 2 {
+            h.lock().outgoing = Some(Zeroizing::new("待清除".to_owned()));
+            h.tx_cv.notify_one();
+            until("pending clipboard", || ctrl.status().text == 1);
+            assert!(ctrl.set_options(false, false));
+            until("controller disabled clipboard", || {
+                let s = h.lock();
+                s.clip_limit == Restriction::Peer && !s.clipboard
+            });
+            assert!(ctrl.take_incoming_text().is_none());
+            assert!(h.lock().incoming.is_none());
+            assert!(ctrl.set_options(false, true));
+            until("controller requested clipboard again", || {
+                h.lock().clip_limit == Restriction::None
+            });
+            assert!(!h.lock().clipboard);
+            assert!(h.lock().authorize_clipboard(true));
+            until("clipboard authorized locally", || ctrl.status().clip_perm == 1);
+            assert!(ctrl.send_clipboard("待撤销"));
+            until("pending host clipboard", || h.lock().incoming.is_some());
+            assert!(h.lock().authorize_clipboard(false));
+            until("clipboard revoked", || ctrl.status().clip_perm == 0);
+            assert!(h.lock().incoming.is_none());
+            assert!(!ctrl.send_clipboard("已撤销"));
+            assert!(!h.lock().lease.as_ref().unwrap().clipboard_allowed);
+        }
         assert_eq!(h.lock().lease.as_ref().unwrap().sessions, n);
         if n == 1 {
             assert!(h.lock().set_input(true));
@@ -379,6 +453,7 @@ fn encrypted_reconnect_has_no_prior_pixels_or_input_after_revocation() {
         assert_eq!(s.lease.as_ref().unwrap().start, original);
         assert!(s.frames.is_empty() && s.peer_id.is_empty() && s.socket.is_none());
         assert!(s.os_capture && !s.encrypted && !s.input.enabled && !s.clipboard);
+        assert!(s.incoming.is_none() && s.outgoing.is_none());
         assert_eq!(s.sent, 0);
     }
     h.finish(Failure::None);

@@ -1,5 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { pasteboard } from '@kit.BasicServicesKit'
+import { util } from '@kit.ArkTS'
 import { BODY, INK, MUTED, PAPER, RED, SOFT, TEAL, WASH, iconTint } from './Colors'
+
+@Component
+export struct PasteTextButton {
+  onPaste: (text: string) => void = (_text: string) => {}
+  onError: (message: string) => void = (_message: string) => {}
+  private active: boolean = true
+
+  aboutToDisappear(): void {
+    this.active = false
+  }
+
+  private async paste(): Promise<void> {
+    try {
+      const data = await pasteboard.getSystemPasteboard().getData()
+      if (!this.active) { return }
+      const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : ''
+      if (!text) {
+        this.onError('剪贴板中没有纯文本。')
+      } else if (text.length > 8192 || util.TextEncoder.create().encodeInto(text).length > 8192) {
+        this.onError('文本超过 8 KiB，请缩短后再发送。')
+      } else {
+        this.onPaste(text)
+      }
+    } catch {
+      if (this.active) { this.onError('读取剪贴板失败，请手动粘贴。') }
+    }
+  }
+
+  build() {
+    PasteButton()
+      .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
+        if (result === PasteButtonOnClickResult.SUCCESS) { this.paste() }
+        else { this.onError('未获剪贴板读取许可，请手动粘贴。') }
+      })
+  }
+}
 
 @Component
 export struct PanelHeading {

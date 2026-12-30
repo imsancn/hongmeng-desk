@@ -15,6 +15,8 @@ export interface HostStatus {
   clipLimit: number
   unattended: number
   pregranted: number
+  clipboardPregranted: number
+  // -1 for a permanent grant, 0 for an inactive grant.
   leaseSeconds: number
   sessions: number
   denied: number

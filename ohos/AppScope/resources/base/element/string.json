@@ -3,6 +3,10 @@
     {
       "name": "app_name",
       "value": "HMDesk"
+    },
+    {
+      "name": "app_description",
+      "value": "HMDesk 是面向 KaihongOS 的开源远程桌面软件，支持远程控制、屏幕共享和无人值守访问。"
     }
   ]
 }

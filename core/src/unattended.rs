@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod tests;
 
-pub const ACCESS_CODE_LEN: usize = 8;
+pub const ACCESS_CODE_LEN: usize = 6;
+const PERMANENT_MINUTES: i32 = -1;
 pub const MAX_DENIED: u32 = 5;
 const MAX_RETRIES: u32 = 8;
 
@@ -23,6 +24,7 @@ pub struct Lease {
     duration: Duration,
     start: Option<(Instant, SystemTime)>,
     pub input_allowed: bool,
+    pub clipboard_allowed: bool,
     pub sessions: u32,
     pub denied: u32,
     pub last_issue: Failure,
@@ -31,17 +33,23 @@ pub struct Lease {
 
 impl Lease {
     fn new(target: &str, minutes: i32, require_encrypted: bool) -> Result<Self, Failure> {
-        if !matches!(minutes, 30 | 120 | 480) || !crate::transport::valid_peer_id(target) {
+        if !crate::transport::valid_peer_id(target) {
             return Err(Failure::AccessConfig);
         }
+        let duration = match minutes {
+            30 | 120 | 480 | 1440 | 10080 => Duration::from_secs(minutes as u64 * 60),
+            PERMANENT_MINUTES => Duration::MAX,
+            _ => return Err(Failure::AccessConfig),
+        };
         Ok(Self {
             target: target.to_owned(),
             salt: format!("{:032x}", u128::from_le_bytes(crypto::random_bytes()?)),
             require_encrypted,
             verifier: None,
-            duration: Duration::from_secs(minutes as u64 * 60),
+            duration,
             start: None,
             input_allowed: false,
+            clipboard_allowed: false,
             sessions: 0,
             denied: 0,
             last_issue: Failure::None,
@@ -59,6 +67,9 @@ impl Lease {
         let Some((mono, wall)) = self.start else {
             return Duration::ZERO;
         };
+        if self.duration == Duration::MAX {
+            return Duration::MAX;
+        }
         let elapsed = mono.elapsed().max(wall.elapsed().unwrap_or(self.duration));
         self.duration.saturating_sub(elapsed)
     }
@@ -67,6 +78,7 @@ impl Lease {
         self.verifier = None;
         self.target.clear();
         self.input_allowed = false;
+        self.clipboard_allowed = false;
         self.start = None;
     }
 

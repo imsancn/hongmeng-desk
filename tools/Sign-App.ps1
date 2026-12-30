@@ -50,7 +50,7 @@ if ($record.format -ne 2 -or $record.bundle -cne $identity.bundleName -or
     throw 'Unsigned HAP differs from the unified build manifest. Rebuild before signing.'
 }
 if (@(Get-AppChanges $record.sources (Get-AppInputs $root)).Count) { throw 'Inputs have changed. Rebuild before signing.' }
-Confirm-AppPackage $hap $identity
+Confirm-AppPackage $hap $identity $record.buildDate
 
 [void][IO.Directory]::CreateDirectory($tmp)
 $examplePassword = '123456' # Published in upstream developtools_hapsigner/README_ZH.md
@@ -131,7 +131,7 @@ try {
         throw 'Embedded profile differs from the signed profile'
     }
 
-    Confirm-AppPackage "$tmp\host.hap" $identity
+    Confirm-AppPackage "$tmp\host.hap" $identity $record.buildDate
     if (@(Get-AppChanges $record.sources (Get-AppInputs $root)).Count) { throw 'Inputs changed while signing.' }
     Copy-Item -LiteralPath "$tmp\host.hap" -Destination $result
     $record.debug = [ordered]@{ file=[IO.Path]::GetFileName($result); bytes=(Get-Item -LiteralPath $result).Length

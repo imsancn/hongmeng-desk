@@ -281,14 +281,30 @@ impl State {
         !enabled || ok
     }
 
-    pub fn set_clipboard(&mut self, enabled: bool) -> bool {
-        self.clipboard = enabled
-            && self.lease.is_none()
-            && self.clip_limit == Restriction::None
-            && self.phase == Phase::Sharing
+    pub fn authorize_clipboard(&mut self, enabled: bool) -> bool {
+        let live = self.can_exchange_clipboard();
+        if let Some(lease) = self.lease.as_mut() {
+            let preparing = self.phase == Phase::Ready && !lease.started() && self.os_capture;
+            lease.clipboard_allowed = enabled && lease.require_encrypted && (preparing || live);
+            if preparing {
+                return !enabled || lease.clipboard_allowed;
+            }
+        }
+        self.set_clipboard(enabled)
+    }
+
+    fn can_exchange_clipboard(&self) -> bool {
+        self.phase == Phase::Sharing
             && self.encrypted
             && self.sent > 0
-            && !self.remaining().is_zero();
+            && self.clip_limit == Restriction::None
+            && !self.remaining().is_zero()
+    }
+
+    pub fn set_clipboard(&mut self, enabled: bool) -> bool {
+        self.clipboard = enabled
+            && self.can_exchange_clipboard()
+            && self.lease.as_ref().is_none_or(|a| a.clipboard_allowed && a.started());
         if !self.clipboard {
             self.incoming = None;
             self.outgoing = None;

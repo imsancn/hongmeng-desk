@@ -7,7 +7,7 @@ import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
 import { INK, BODY, MUTED, PAPER, WASH, TEAL, SOFT, RED, LINE, CONTENT_WIDTH, iconTint } from '../shared/Colors'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, TextAction } from '../shared/UiParts'
+import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 enum SessionTool { None, Clipboard, Keyboard, Details }
@@ -424,8 +424,8 @@ export struct ControllerPanel {
     }
     const pw = this.unattended ? this.password.trim().replace(/[\s-]/g, '').toLowerCase() : this.password
     if (this.unattended && (!this.controllerId ||
-      !/^[23456789abcdefghijkmnpqrstuvwxyz]{8}$/.test(pw))) {
-      this.notify('无人值守需要本机主控 ID 和 8 位访问码。', true)
+      !/^[23456789abcdefghijkmnpqrstuvwxyz]{6}$/.test(pw))) {
+      this.notify('无人值守需要本机主控 ID 和 6 位访问码。', true)
       return
     }
 
@@ -715,24 +715,29 @@ export struct ControllerPanel {
 
   private toggleReadOnly(): void {
     if (this.unattended && this.readOnly) { return }
+    if (!native.setOptions(!this.readOnly, this.clipEnabled)) {
+      this.notify('无法更改控制权限，请检查连接状态。', true)
+      return
+    }
     this.readOnly = !this.readOnly
     if (this.readOnly) { this.releaseButtons() }
-    native.setOptions(this.readOnly, this.clipEnabled)
     this.notify(this.unattended ? '本次授权已改为只读。恢复操作需由机主重新授权。' :
       (this.readOnly ? '已切换为只读模式。' : '已解除本机只读限制。'))
   }
 
   private toggleClipChannel(): void {
-    if (this.unattended) { return }
     if (this.state.encrypted !== 1) {
       this.notify('未加密局域网直连不支持剪贴板。', true); return
+    }
+    if (!native.setOptions(this.readOnly, !this.clipEnabled)) {
+      this.notify('无法更改剪贴板设置，请检查连接状态。', true)
+      return
     }
     this.clipEnabled = !this.clipEnabled
     if (!this.clipEnabled) {
       this.receivedClip = ''
       this.clipCompose = ''
     }
-    native.setOptions(this.readOnly, this.clipEnabled)
     this.notify(this.clipEnabled ? (this.state.clipPerm === 0 ? '本机已允许，请等待对方开启文本交换。' :
       '已开启加密文本剪贴板交换。') : '已关闭剪贴板交换并清空暂存文本。')
   }
@@ -890,7 +895,7 @@ export struct ControllerPanel {
       }.width(this.inlineFields ? '53%' : '100%')
       Column() {
         DeskField({ label: this.unattended ? '访问码' : '连接码', value: this.password, kind: InputType.Password, dense: this.tiny,
-          hint: this.unattended ? '8 位访问码' : (this.tiny ? '连接码' : '连接码或访问密码'),
+          hint: this.unattended ? '6 位访问码' : (this.tiny ? '连接码' : '连接码或访问密码'),
           onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
       }.width(this.inlineFields ? '44.5%' : '100%').margin({ top: this.inlineFields ? 0 : 14 })
     }.width('100%')
@@ -1037,7 +1042,7 @@ export struct ControllerPanel {
         TextAction({ label: this.readOnly ? '解除只读' : '仅观看', icon: $r('app.media.ic_eye_readonly'),
           color: this.readOnly ? TEAL : BODY, selected: this.readOnly, onPress: () => { this.toggleReadOnly() } })
       }
-      if (!this.unattended && this.state.encrypted === 1) {
+      if (this.state.encrypted === 1) {
         TextAction({ label: '剪贴板', icon: $r('app.media.ic_clipboard'), color: this.clipEnabled ? TEAL : BODY,
           selected: this.tool === SessionTool.Clipboard, onPress: () => { this.toggleTool(SessionTool.Clipboard) } })
       }
@@ -1088,12 +1093,14 @@ export struct ControllerPanel {
         Text(this.state.clipPerm === 0 ? '对方未开启剪贴板' : (this.clipEnabled ? '已开启' : '未开启'))
           .fontSize(12).fontColor(MUTED)
         Button(this.clipEnabled ? '关闭交换' : '开启交换').height(30).fontSize(12)
-          .backgroundColor(SOFT).fontColor(TEAL).enabled(!this.unattended)
+          .backgroundColor(SOFT).fontColor(TEAL)
           .onClick(() => { this.toggleClipChannel() })
       }.width('100%')
       if (this.clipEnabled && this.state.clipPerm !== 0) {
         Row({ space: 8 }) {
-          TextInput({ text: this.clipCompose, placeholder: '输入或粘贴要发送的 UTF-8 文本（上限 8 KiB）' })
+          PasteTextButton({ onPaste: (text: string) => { this.clipCompose = text },
+            onError: (message: string) => { this.notify(message, true) } })
+          TextInput({ text: this.clipCompose, placeholder: '输入或粘贴文本（上限 8 KiB）' })
             .layoutWeight(1).height(34).fontSize(13).maxLength(8192).backgroundColor(WASH).borderRadius(8)
             .onFocus(() => { this.textFocused = true })
             .onBlur(() => { this.textFocused = false })

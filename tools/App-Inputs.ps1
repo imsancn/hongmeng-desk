@@ -52,7 +52,7 @@ function Confirm-AppVersion([string]$ProjectRoot, $Identity) {
     }
 }
 
-function Confirm-AppPackage([string]$Path, $Identity) {
+function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate) {
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
         $reader = [IO.StreamReader]::new($zip.GetEntry('module.json').Open())
@@ -69,15 +69,16 @@ function Confirm-AppPackage([string]$Path, $Identity) {
             $libs.Count -ne 1 -or $libs[0].FullName -cne 'libs/x86_64/libentry.so') {
             throw "Unexpected package identity, entry, architecture or permissions: $Path"
         }
-        # Confirm that both ArkTS components were compiled into the one module.
+        # Check the packaged UI and the build stamp before delivery.
         $abc = $zip.GetEntry('ets/modules.abc')
         if (!$abc -or $abc.Length -gt 32MB) { throw 'Invalid ArkTS bytecode entry.' }
         $reader = [IO.BinaryReader]::new($abc.Open())
         try { $text = [Text.Encoding]::ASCII.GetString($reader.ReadBytes([int]$abc.Length)) }
         finally { $reader.Dispose() }
-        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended') {
+        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','AboutDialog') {
             if (!$text.Contains($component)) { throw "Missing ArkTS component $component" }
         }
+        if ($BuildDate -and !$text.Contains($BuildDate)) { throw "Missing build date $BuildDate in ArkTS bytecode." }
         Write-Host 'OK  HMDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET only'
     } finally { $zip.Dispose() }
 }

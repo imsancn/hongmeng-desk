@@ -13,6 +13,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
     thread,
+    time::Duration,
 };
 use zeroize::Zeroizing;
 
@@ -79,6 +80,7 @@ pub struct Status {
     pub denied: u32,
     pub last_issue: i32,
     pub retry_seconds: i32,
+    pub clipboard_pregranted: u8,
 }
 
 unsafe fn read(p: *const c_char) -> Result<String, Failure> {
@@ -192,6 +194,14 @@ pub extern "C" fn hm_end(reason: i32) {
     }
 }
 
+// Zero means inactive or expired. A running grant without a deadline reports -1.
+fn status_seconds(remaining: Duration) -> i32 {
+    if remaining == Duration::MAX {
+        return -1;
+    }
+    remaining.as_millis().div_ceil(1000) as i32
+}
+
 #[no_mangle]
 pub extern "C" fn hm_status() -> Status {
     let Some(host) = current() else {
@@ -204,7 +214,7 @@ pub extern "C" fn hm_status() -> Status {
         error: s.error as i32,
         codec: s.codec as i32,
         encrypted: s.encrypted as i32,
-        remaining: s.remaining().as_millis().div_ceil(1000).min(86400) as i32,
+        remaining: status_seconds(s.remaining()),
         sent: s.sent,
         dropped: s.dropped,
         control: s.input.enabled.into(),
@@ -219,8 +229,9 @@ pub extern "C" fn hm_status() -> Status {
         clip_limit: s.clip_limit as u8,
         unattended: lease.is_some().into(),
         pregranted: lease.is_some_and(|a| a.input_allowed).into(),
+        clipboard_pregranted: lease.is_some_and(|a| a.clipboard_allowed).into(),
         video_bytes: s.bytes,
-        lease_seconds: lease.map_or(0, |a| a.remaining().as_millis().div_ceil(1000) as i32),
+        lease_seconds: lease.map_or(0, |a| status_seconds(a.remaining())),
         sessions: lease.map_or(0, |a| a.sessions),
         denied: lease.map_or(0, |a| a.denied),
         last_issue: lease.map_or(0, |a| a.last_issue as i32),
@@ -407,7 +418,7 @@ pub extern "C" fn hm_control(enabled: bool) -> bool {
 #[no_mangle]
 pub extern "C" fn hm_clipboard(enabled: bool) -> bool {
     let Some(host) = current() else { return false };
-    let ok = host.lock().set_clipboard(enabled);
+    let ok = host.lock().authorize_clipboard(enabled);
     if ok {
         host.tx_cv.notify_one();
     }
