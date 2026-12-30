@@ -241,6 +241,11 @@ pub extern "C" fn ctrl_pending_video() -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn ctrl_queue_age_enabled() -> bool {
+    cfg!(feature = "queue-age-policy")
+}
+
+#[no_mangle]
 pub extern "C" fn ctrl_wait_video(timeout_ms: u32) -> i32 {
     current().map_or(0, |s| {
         s.wait_video(std::time::Duration::from_millis(timeout_ms.min(50) as u64)) as i32

@@ -74,11 +74,15 @@ class Vp8 {
         return vpx_img_alloc(&image, VPX_IMG_FMT_I420, w, h, 16) != nullptr;
     }
 
+    using TaggedCb = void (*)(const uint8_t* data, size_t len, int64_t ptsMs, bool key, uint64_t pktGen,
+                              uint32_t pktEpoch, void* ud);
+
     // Called by the surface reader thread alone.
-    bool encode(const uint8_t* pixels, int w, int h, size_t srcStrideBytes, bool bgra,
-                std::atomic<uint64_t>* encIn = nullptr, std::atomic<uint64_t>* encOut = nullptr,
-                std::atomic<uint64_t>* encBytes = nullptr, std::atomic<uint64_t>* keyOut = nullptr,
-                std::atomic<uint64_t>* keyBytes = nullptr, std::atomic<uint64_t>* encErr = nullptr) {
+    bool encode(const uint8_t* pixels, int w, int h, size_t srcStrideBytes, bool bgra, uint64_t pktGen,
+                uint32_t pktEpoch, TaggedCb cb, void* ud, std::atomic<uint64_t>* encIn = nullptr,
+                std::atomic<uint64_t>* encOut = nullptr, std::atomic<uint64_t>* encBytes = nullptr,
+                std::atomic<uint64_t>* keyOut = nullptr, std::atomic<uint64_t>* keyBytes = nullptr,
+                std::atomic<uint64_t>* encErr = nullptr) {
         if (!open || !pixels || int(image.d_w) != w || int(image.d_h) != h)
             return false;
         if (!pixels::i420(pixels, w, h, srcStrideBytes, bgra, image.planes, image.stride))
@@ -109,7 +113,8 @@ class Vp8 {
                 if (keyBytes)
                     keyBytes->fetch_add(frame.sz);
             }
-            hm_frame(8, static_cast<const uint8_t*>(frame.buf), frame.sz, frame.pts, isKey);
+            if (cb)
+                cb(static_cast<const uint8_t*>(frame.buf), frame.sz, frame.pts, isKey, pktGen, pktEpoch, ud);
         }
         return true;
     }
@@ -165,7 +170,8 @@ class Desktop {
         uint64_t gen = 0;
     };
     std::atomic<bool> firstEncLogged{false};
-    std::atomic<bool> firstTxLogged{false};
+    std::atomic<uint32_t> lastFirstAdmittedEpoch{0};
+    std::atomic<uint32_t> lastFirstTxEpoch{0};
     std::atomic<uint64_t> encFallbackCount{0};
     std::atomic<uint64_t> vp8EncIn{0};
     std::atomic<uint64_t> vp8EncOut{0};
@@ -202,11 +208,11 @@ class Desktop {
 
     void emitHostWindow(const char* segment, uint64_t winIndex, int64_t tUs, int64_t dtUs,
                         display_surface::CaptureCounters& prevCap, OhH264Encoder::EncPerf& prevEnc,
-                        uint64_t& prevTxAdmitted, uint64_t& prevTxRejected, uint64_t& prevTxOk,
-                        uint64_t& prevTxBytes, uint64_t& prevWriteErr, uint64_t& prevUnauthTx,
-                        uint64_t& prevVp8In, uint64_t& prevVp8Out, uint64_t& prevVp8Bytes,
-                        uint64_t& prevVp8KeyOut, uint64_t& prevVp8KeyBytes, uint64_t& prevVp8Err,
-                        uint64_t& prevFb, uint64_t& prevAuthDrop, bool isStandby) {
+                        uint64_t& prevTxAdmitted, uint64_t& prevTxRejected, uint64_t& prevTxAttempts,
+                        uint64_t& prevTxOk, uint64_t& prevTxBytes, uint64_t& prevWriteErr,
+                        uint64_t& prevUnauthTx, uint64_t& prevVp8In, uint64_t& prevVp8Out,
+                        uint64_t& prevVp8Bytes, uint64_t& prevVp8KeyOut, uint64_t& prevVp8KeyBytes,
+                        uint64_t& prevVp8Err, uint64_t& prevFb, uint64_t& prevAuthDrop, bool isStandby) {
         HostPerfSnapshotV1 tx{};
         tx.version = perf::kSnapshotVersion;
         tx.struct_size = sizeof(HostPerfSnapshotV1);
@@ -359,14 +365,15 @@ class Desktop {
         }
 
         if (hasTx) {
-            char nBuf[320];
+            char nBuf[384];
             char gBuf[64];
             std::snprintf(
                 nBuf, sizeof(nBuf),
-                "\"tx_admitted\":%llu,\"tx_rejected\":%llu,\"tx_ok\":%llu,\"tx_bytes\":%llu,"
-                "\"write_error\":%llu,\"unauthorized_tx\":%llu",
+                "\"tx_admitted\":%llu,\"tx_rejected\":%llu,\"tx_attempts\":%llu,\"tx_ok\":%llu,"
+                "\"tx_bytes\":%llu,\"write_error\":%llu,\"unauthorized_tx\":%llu",
                 static_cast<unsigned long long>(tx.tx_admitted - prevTxAdmitted),
                 static_cast<unsigned long long>(tx.tx_rejected - prevTxRejected),
+                static_cast<unsigned long long>(tx.tx_attempts - prevTxAttempts),
                 static_cast<unsigned long long>(tx.tx_ok - prevTxOk),
                 static_cast<unsigned long long>(tx.tx_bytes - prevTxBytes),
                 static_cast<unsigned long long>(tx.write_error - prevWriteErr),
@@ -384,6 +391,7 @@ class Desktop {
             perf::emitWindow(runId, "host", "tx", gen, epoch, segment, winIndex, tUs, dtUs, nBuf, gBuf, hJson);
             prevTxAdmitted = tx.tx_admitted;
             prevTxRejected = tx.tx_rejected;
+            prevTxAttempts = tx.tx_attempts;
             prevTxOk = tx.tx_ok;
             prevTxBytes = tx.tx_bytes;
             prevWriteErr = tx.write_error;
@@ -399,6 +407,7 @@ class Desktop {
         (void)prevEnc;
         (void)prevTxAdmitted;
         (void)prevTxRejected;
+        (void)prevTxAttempts;
         (void)prevTxOk;
         (void)prevTxBytes;
         (void)prevWriteErr;
@@ -517,6 +526,8 @@ class Desktop {
             return;
         }
         const size_t srcStrideBytes = static_cast<size_t>(stride);
+        const uint64_t inGen = instance->captureGen.load();
+        const uint32_t inEpoch = instance->sendEpoch.load();
         if (instance->useH264) {
             if (instance->surfaceCaptureActive.load() || !instance->avcAccepting.load())
                 return;
@@ -526,61 +537,101 @@ class Desktop {
             const int64_t ptsUs =
                 std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - instance->h264Start)
                     .count();
-            const EncodeResult er =
-                instance->avc.encodeRgba(data, w, h, srcStrideBytes, bgra, ptsUs, hm_need_key());
+            const EncodeResult er = instance->avc.encodeRgba(data, w, h, srcStrideBytes, bgra, ptsUs,
+                                                             hm_need_key(), inGen, inEpoch);
             if (er == EncodeResult::Fatal) {
                 // Do NOT rebuild/close encoder on capture callback while buffer is mapped.
                 // monitor() owns encoder lifecycle and performs the single safe fallback.
                 instance->avcFatalFlag.store(true);
                 instance->stateCv.notify_all();
             }
-        } else if (!instance->vp8.encode(data, w, h, srcStrideBytes, bgra, &instance->vp8EncIn,
-                                         &instance->vp8EncOut, &instance->vp8EncBytes, &instance->vp8KeyOut,
-                                         &instance->vp8KeyBytes, &instance->vp8EncErr)) {
+        } else if (!instance->vp8.encode(data, w, h, srcStrideBytes, bgra, inGen, inEpoch, encodedVp8,
+                                         instance, &instance->vp8EncIn, &instance->vp8EncOut,
+                                         &instance->vp8EncBytes, &instance->vp8KeyOut, &instance->vp8KeyBytes,
+                                         &instance->vp8EncErr)) {
             gpuError(-201);
         }
     }
 
-    static void encodedTagged(const uint8_t* data, size_t size, int64_t ptsUs, bool key,
-                              uint64_t pktGen, uint32_t pktEpoch, void* user) {
+    static void onTxWritten(uint32_t epoch, uint64_t txOk, uint64_t bytes, void* user) {
         auto* self = static_cast<Desktop*>(user);
+        if (!self)
+            return;
+        uint32_t prev = self->lastFirstTxEpoch.load();
+        if (epoch != 0 && prev != epoch && self->lastFirstTxEpoch.compare_exchange_strong(prev, epoch)) {
+            char extra[96];
+            std::snprintf(extra, sizeof(extra), "\"tx_ok\":%llu,\"bytes\":%llu",
+                          static_cast<unsigned long long>(txOk), static_cast<unsigned long long>(bytes));
+            perf::emitEvent(self->runId, "host", "tx", self->captureGen.load(), epoch, "first_tx",
+                            perf::nowUsSince(self->sessionOrigin), extra);
+        }
+    }
+
+    static void submitEncodedFrame(Desktop* self, int codecId, const uint8_t* data, size_t size,
+                                   int64_t ptsMs, bool key, uint64_t pktGen, uint32_t pktEpoch) {
+        if (!self || !data || size == 0)
+            return;
         if (!self->firstEncLogged.exchange(true)) {
             char extra[64];
-            std::snprintf(extra, sizeof(extra), "\"codec\":264,\"key\":%s", key ? "true" : "false");
+            std::snprintf(extra, sizeof(extra), "\"codec\":%d,\"key\":%s", codecId, key ? "true" : "false");
             perf::emitEvent(self->runId, "host", "enc", self->captureGen.load(), pktEpoch, "first_enc",
                             perf::nowUsSince(self->sessionOrigin), extra);
         }
-        const auto status = hm_status();
-        const bool isIndepKey = key && AuthGateState::hasH264SpsPpsAndIdr(data, size);
+        HostAuthSnapshotV1 auth{};
+        auth.version = perf::kSnapshotVersion;
+        auth.struct_size = sizeof(HostAuthSnapshotV1);
+        if (!hm_auth_snapshot(&auth))
+            return;
+        const bool isIndepKey =
+            (codecId == 264) ? (key && AuthGateState::hasH264SpsPpsAndIdr(data, size)) : key;
         // Unattended ARMING probe: allow only a fresh independently-decodable keyframe
         // belonging to the current captureGen to advance Arming -> Ready in Rust
         // (Rust guarantees zero bytes are queued/sent during ARMING).
-        if (status.unattended && status.phase == ARMING) {
+        if (auth.unattended && auth.phase == ARMING) {
             if (self->started.load() && !self->discard.load() && pktGen == self->captureGen.load() &&
                 isIndepKey) {
-                (void)hm_frame(264, data, size, ptsUs / 1000, true);
+                (void)hm_frame_tagged(codecId, data, size, ptsMs, true, pktGen, pktEpoch);
             }
             return;
         }
         AuthGateState::GateInput gateIn{};
         gateIn.pktCaptureGen = pktGen;
         gateIn.pktSendEpoch = pktEpoch;
-        gateIn.liveSendEpoch = self->sendEpoch.load();
+        gateIn.liveSendEpoch = auth.epoch;
         gateIn.started = self->started.load();
         gateIn.discard = self->discard.load();
-        gateIn.phaseAuthorized = (status.phase == CAPTURING || status.phase == SHARING);
-        gateIn.unattended = (status.unattended != 0);
-        gateIn.leaseOk = (status.leaseSeconds > 0);
-        gateIn.encryptedOk = (status.encrypted != 0);
+        gateIn.phaseAuthorized =
+            (auth.phase == CAPTURING || auth.phase == SHARING) && auth.os_capture != 0 &&
+            auth.codec == codecId;
+        gateIn.unattended = (auth.unattended != 0);
+        gateIn.requireEncrypted = (auth.require_encrypted != 0);
+        gateIn.leaseOk = (auth.lease_active != 0 && auth.peer_present != 0);
+        gateIn.encryptedOk = (auth.encrypted != 0);
         gateIn.isKey = key;
         gateIn.isIndependentlyDecodable = isIndepKey;
         if (self->authGate.evaluate(gateIn) != AuthGateState::GateResult::Allow)
             return;
-        const bool sent = hm_frame(264, data, size, ptsUs / 1000, key);
-        if (sent && !self->firstTxLogged.exchange(true)) {
-            perf::emitEvent(self->runId, "host", "tx", self->captureGen.load(), pktEpoch, "first_tx",
-                            perf::nowUsSince(self->sessionOrigin), "\"codec\":264");
+        const bool admitted = hm_frame_tagged(codecId, data, size, ptsMs, key, pktGen, pktEpoch);
+        if (admitted && pktEpoch != 0) {
+            uint32_t prev = self->lastFirstAdmittedEpoch.load();
+            if (prev != pktEpoch && self->lastFirstAdmittedEpoch.compare_exchange_strong(prev, pktEpoch)) {
+                char extra[64];
+                std::snprintf(extra, sizeof(extra), "\"codec\":%d", codecId);
+                perf::emitEvent(self->runId, "host", "tx", self->captureGen.load(), pktEpoch,
+                                "first_admitted", perf::nowUsSince(self->sessionOrigin), extra);
+            }
         }
+    }
+
+    static void encodedVp8(const uint8_t* data, size_t size, int64_t ptsMs, bool key, uint64_t pktGen,
+                           uint32_t pktEpoch, void* user) {
+        submitEncodedFrame(static_cast<Desktop*>(user), 8, data, size, ptsMs, key, pktGen, pktEpoch);
+    }
+
+    static void encodedTagged(const uint8_t* data, size_t size, int64_t ptsUs, bool key, uint64_t pktGen,
+                              uint32_t pktEpoch, void* user) {
+        submitEncodedFrame(static_cast<Desktop*>(user), 264, data, size, ptsUs / 1000, key, pktGen,
+                           pktEpoch);
     }
 
     static void encoded(const uint8_t* data, size_t size, int64_t ptsUs, bool key, void* user) {
@@ -622,7 +673,9 @@ class Desktop {
     int startCapture(bool h264, CaptureToken* tok) {
         const int w = display.width, h = display.height;
         const bool isUnattended = hm_status().unattended != 0;
-        const uint32_t curEpoch = sendEpoch.fetch_add(1) + 1;
+        hm_set_capture_gen(tok->gen);
+        const uint32_t curEpoch = hm_current_epoch();
+        sendEpoch.store(curEpoch);
         pathState.freeze(HMDESK_CAPTURE_PATH, h264, isUnattended);
         idleThrottle.reset(h264 && !isUnattended && (HMDESK_IDLE_THROTTLE != 0), steadyNowMs());
         bitrateCtrl.reset(HMDESK_ENC_BITRATE_BPS, h264 && (HMDESK_ADAPT_BITRATE != 0));
@@ -761,8 +814,8 @@ class Desktop {
         uint64_t perfIndex = 0;
         display_surface::CaptureCounters prevCap{};
         OhH264Encoder::EncPerf prevEnc{};
-        uint64_t prevTxAdmitted = 0, prevTxRejected = 0, prevTxOk = 0, prevTxBytes = 0, prevWriteErr = 0,
-                 prevUnauthTx = 0;
+        uint64_t prevTxAdmitted = 0, prevTxRejected = 0, prevTxAttempts = 0, prevTxOk = 0, prevTxBytes = 0,
+                 prevWriteErr = 0, prevUnauthTx = 0;
         uint64_t prevVp8In = 0, prevVp8Out = 0, prevVp8Bytes = 0, prevVp8KeyOut = 0, prevVp8KeyBytes = 0,
                  prevVp8Err = 0, prevFb = 0, prevAuthDrop = 0;
         bool cursorShown = true;
@@ -796,9 +849,9 @@ class Desktop {
                     std::chrono::duration_cast<std::chrono::microseconds>(now - lastPerfAt).count();
                 emitHostWindow(standby ? "standby" : "measure", ++perfIndex,
                                perf::nowUsSince(sessionOrigin), dtUs, prevCap, prevEnc, prevTxAdmitted,
-                               prevTxRejected, prevTxOk, prevTxBytes, prevWriteErr, prevUnauthTx, prevVp8In,
-                               prevVp8Out, prevVp8Bytes, prevVp8KeyOut, prevVp8KeyBytes, prevVp8Err, prevFb,
-                               prevAuthDrop, standby);
+                               prevTxRejected, prevTxAttempts, prevTxOk, prevTxBytes, prevWriteErr,
+                               prevUnauthTx, prevVp8In, prevVp8Out, prevVp8Bytes, prevVp8KeyOut,
+                               prevVp8KeyBytes, prevVp8Err, prevFb, prevAuthDrop, standby);
                 lastPerfAt = now;
                 nextPerf = now + 1s;
             }
@@ -809,27 +862,155 @@ class Desktop {
                     OH_AVScreenCapture_ShowCursor(cap, wantCursor);
                     cursorShown = wantCursor;
                 }
+                auto advanceEncoderEpochBarrier = [&](uint32_t nextEpoch) {
+                    sendEpoch.store(nextEpoch);
+                    authGate.onEpochChange(nextEpoch);
+                    if (!h264)
+                        return;
+                    if (surfaceCaptureActive.load()) {
+                        if (avc.flushAndAdvanceEpoch(runGen, nextEpoch))
+                            return;
+                        // Flush failed or unsupported: immediately halt output delivery so old-epoch
+                        // frames cannot be misattributed to nextEpoch.
+                        const int flushRc = avc.lastError() ? avc.lastError() : -734;
+                        avc.setTaggedPacketCallback(nullptr, nullptr);
+                        authGate.onStandbyEnter();
+                        if (pathState.usesGpuBlit()) {
+                            const bool keepHw = avc.isHw();
+                            const bool prevGpuDiscard = gpu.discard.load();
+                            gpu.discard = true;
+                            const int detachRc = gpu.detachGpuBlitTarget();
+                            if (decideGpuBlitAfterDetach(detachRc) !=
+                                GpuBlitDetachDecision::SafeToCloseAndRebuild) {
+                                // Detach was not confirmed (e.g. timeout -472 or worker exit -471):
+                                // never destroy OHNativeWindow while the GL thread may still use it.
+                                // Defer avc.close() to Desktop::run() after gpu.close() joins the worker.
+                                discard = true;
+                                gpu.discard = true;
+                                error = detachRc ? detachRc : flushRc;
+#if HMDESK_PERF_OBS
+                                char extra[192];
+                                std::snprintf(extra, sizeof(extra),
+                                              "\"path\":\"gpu_blit\",\"result\":\"defer_close\","
+                                              "\"stage\":\"detach\",\"flush_rc\":%d,\"rc\":%d",
+                                              flushRc, error.load());
+                                perf::emitEvent(runId, "host", "enc", runGen, nextEpoch,
+                                                "surface_epoch_rebuild",
+                                                perf::nowUsSince(sessionOrigin), extra);
+#endif
+                                avcFatalFlag.store(true);
+                                return;
+                            }
+                            avc.close();
+                            OHNativeWindow* newEncWin = nullptr;
+                            CaptureFallbackReason fb = CaptureFallbackReason::None;
+                            avc.setTaggedPacketCallback(encodedTagged, this);
+                            avc.setSessionTag(runGen, nextEpoch);
+                            bool deferClose = false;
+                            if (avc.openSurface(display.width, display.height, keepHw, newEncWin, &fb) &&
+                                newEncWin) {
+                                const int reRc = gpu.reattachGpuBlitTarget(newEncWin);
+                                const auto reDecision = decideGpuBlitAfterReattach(reRc);
+                                if (reDecision == GpuBlitReattachDecision::RebuildSucceeded) {
+                                    encoder = avc.isHw() ? 1 : 2;
+                                    avc.markForceKeyNext();
+                                    gpu.discard = prevGpuDiscard;
+#if HMDESK_PERF_OBS
+                                    char extra[160];
+                                    std::snprintf(extra, sizeof(extra),
+                                                  "\"path\":\"gpu_blit\",\"result\":\"ok\",\"flush_rc\":%d",
+                                                  flushRc);
+                                    perf::emitEvent(runId, "host", "enc", runGen, nextEpoch,
+                                                    "surface_epoch_rebuild",
+                                                    perf::nowUsSince(sessionOrigin), extra);
+#endif
+                                    return;
+                                }
+                                error = reRc;
+                                deferClose =
+                                    (reDecision == GpuBlitReattachDecision::DeferCloseUntilGpuJoinAndFail);
+                            } else {
+                                error = avc.lastError() ? avc.lastError() : flushRc;
+                            }
+                            avc.setTaggedPacketCallback(nullptr, nullptr);
+                            avc.failSurfaceBarrier();
+                            if (!deferClose)
+                                avc.close();
+                            discard = true;
+                            gpu.discard = true;
+#if HMDESK_PERF_OBS
+                            char extra[192];
+                            std::snprintf(extra, sizeof(extra),
+                                          "\"path\":\"gpu_blit\",\"result\":\"%s\","
+                                          "\"stage\":\"reattach\",\"flush_rc\":%d,\"rc\":%d",
+                                          deferClose ? "defer_close" : "failed", flushRc,
+                                          error.load());
+                            perf::emitEvent(runId, "host", "enc", runGen, nextEpoch,
+                                            "surface_epoch_rebuild", perf::nowUsSince(sessionOrigin), extra);
+#endif
+                            avcFatalFlag.store(true);
+                            return;
+                        }
+                        // EncoderSurface: capture producer is directly bound to the encoder window and
+                        // cannot be swapped on an active capture session; stop delivery and end safely.
+                        discard = true;
+                        gpu.discard = true;
+                        error = flushRc;
+#if HMDESK_PERF_OBS
+                        char extra[160];
+                        std::snprintf(extra, sizeof(extra),
+                                      "\"path\":\"encoder_surface\",\"action\":\"stop_and_end\",\"rc\":%d",
+                                      flushRc);
+                        perf::emitEvent(runId, "host", "enc", runGen, nextEpoch, "surface_flush_failed",
+                                        perf::nowUsSince(sessionOrigin), extra);
+#endif
+                        avcFatalFlag.store(true);
+                        return;
+                    }
+                    avcAccepting.store(false);
+                    waitAvcIdle();
+                    if (!avc.flushAndAdvanceEpoch(runGen, nextEpoch)) {
+                        // Provable barrier fallback: rebuild encoder cleanly when flush is unavailable.
+                        const bool keepHw = avc.isHw();
+                        avc.setTaggedPacketCallback(nullptr, nullptr);
+                        avc.cancelInputWait();
+                        avc.close();
+                        avc.setTaggedPacketCallback(encodedTagged, this);
+                        avc.setSessionTag(runGen, nextEpoch);
+                        if (!avc.open(display.width, display.height, keepHw)) {
+                            avcFatalFlag.store(true);
+                            return;
+                        }
+                        encoder = avc.isHw() ? 1 : 2;
+                    }
+                    avc.markForceKeyNext();
+                    avcAccepting.store(true);
+                };
+
                 const bool wasDiscard = discard.load();
                 if (wasDiscard != standby) {
                     if (standby) {
                         discard = true;
                         gpu.discard = true;
                         authGate.onStandbyEnter();
-                        const uint32_t nextEpoch = sendEpoch.fetch_add(1) + 1;
-                        avc.setSessionTag(runGen, nextEpoch);
                         if (h264)
                             avc.notifyStandbyOrStop();
-                    } else {
-                        // Leaving standby: clear queued stale frames, advance epoch, require fresh IDR.
                         hm_resume_active();
-                        const uint32_t nextEpoch = sendEpoch.fetch_add(1) + 1;
-                        avc.setSessionTag(runGen, nextEpoch);
-                        authGate.onEpochChange(nextEpoch);
+                        advanceEncoderEpochBarrier(hm_current_epoch());
+                    } else {
+                        // Leaving standby: clear queued stale frames, advance epoch, flush/rebuild barrier, require fresh IDR.
+                        hm_resume_active();
                         idleThrottle.onActivity(steadyNowMs(), ActivityReason::AuthOrResume);
-                        if (h264)
-                            avc.markForceKeyNext();
-                        gpu.discard = false;
-                        discard = false;
+                        advanceEncoderEpochBarrier(hm_current_epoch());
+                        if (!avcFatalFlag.load()) {
+                            gpu.discard = false;
+                            discard = false;
+                        }
+                    }
+                } else {
+                    const uint32_t rustEpoch = hm_current_epoch();
+                    if (rustEpoch != 0 && rustEpoch != sendEpoch.load()) {
+                        advanceEncoderEpochBarrier(rustEpoch);
                     }
                 }
                 if (h264 && !standby && hm_need_key()) {
@@ -877,17 +1058,19 @@ class Desktop {
                     if (encBad) {
                         const int errCode = avc.fatalError() ? avc.fatalError() : avc.lastError();
                         if (surfaceCaptureActive.load()) {
+                            const int reportRc = error.load() ? error.load() : (errCode ? errCode : -733);
                             // Capture producer is bound to the Surface window; do not swap mid-stream.
 #if HMDESK_PERF_OBS
                             char extra[160];
                             std::snprintf(extra, sizeof(extra),
                                           "\"path\":\"%s\",\"reason\":\"%s\",\"rc\":%d",
                                           capturePathName(pathState.active()), stallReasonName(stall),
-                                          errCode);
+                                          reportRc);
                             perf::emitEvent(runId, "host", "enc", runGen, sendEpoch.load(),
                                             "surface_runtime_error", perf::nowUsSince(sessionOrigin), extra);
 #endif
-                            error = errCode ? errCode : -733;
+                            if (error.load() == 0)
+                                error = reportRc;
                             hm_end(NO_VIDEO);
                             break;
                         }
@@ -912,7 +1095,9 @@ class Desktop {
                             avc.close();
                             h264FallbackDone.store(true);
                             avcFatalFlag.store(false);
-                            const uint32_t nextEpoch = sendEpoch.fetch_add(1) + 1;
+                            hm_resume_active();
+                            const uint32_t nextEpoch = hm_current_epoch();
+                            sendEpoch.store(nextEpoch);
                             authGate.onEpochChange(nextEpoch);
                             avc.setTaggedPacketCallback(encodedTagged, this);
                             avc.setSessionTag(runGen, nextEpoch);
@@ -925,7 +1110,6 @@ class Desktop {
                             OH_LOG_Print(LOG_APP, LOG_INFO, 0x3200, "HMDeskHost",
                                          "h264_open hw=0 err=%{public}d w=%{public}d h=%{public}d",
                                          avc.lastError(), display.width, display.height);
-                            hm_resume_active();
                             avc.markForceKeyNext();
                             avcAccepting.store(true);
                         } else {
@@ -935,8 +1119,28 @@ class Desktop {
                         }
                     }
                 }
-                if (status.phase == SHARING || status.unattended)
-                    input.pump();
+                if (status.phase == SHARING || status.unattended) {
+                    const int applied = input.pump();
+                    if (applied > 0 && status.phase == SHARING && status.control != 0) {
+                        const int64_t nowMs = steadyNowMs();
+                        const auto prevTier = idleThrottle.currentTier(nowMs);
+                        if (idleThrottle.onAuthorizedInput(nowMs, true, true)) {
+                            gpu.notifyIdleWake();
+#if HMDESK_PERF_OBS
+                            if (prevTier != IdleTier::Active) {
+                                char extra[128];
+                                std::snprintf(extra, sizeof(extra),
+                                              "\"reason\":\"input\",\"prev_tier\":\"%s\",\"new_tier\":\"active\"",
+                                              idleTierName(prevTier));
+                                perf::emitEvent(runId, "host", "capture", runGen, sendEpoch.load(),
+                                                "idle_wake", perf::nowUsSince(sessionOrigin), extra);
+                            }
+#else
+                            (void)prevTier;
+#endif
+                        }
+                    }
+                }
             }
             if (status.control) {
                 hm_wait_input(2);
@@ -952,9 +1156,9 @@ class Desktop {
         const int64_t tailDtUs =
             std::chrono::duration_cast<std::chrono::microseconds>(tailNow - lastPerfAt).count();
         emitHostWindow("cooldown", ++perfIndex, perf::nowUsSince(sessionOrigin), tailDtUs, prevCap, prevEnc,
-                       prevTxAdmitted, prevTxRejected, prevTxOk, prevTxBytes, prevWriteErr, prevUnauthTx,
-                       prevVp8In, prevVp8Out, prevVp8Bytes, prevVp8KeyOut, prevVp8KeyBytes, prevVp8Err,
-                       prevFb, prevAuthDrop, true);
+                       prevTxAdmitted, prevTxRejected, prevTxAttempts, prevTxOk, prevTxBytes, prevWriteErr,
+                       prevUnauthTx, prevVp8In, prevVp8Out, prevVp8Bytes, prevVp8KeyOut, prevVp8KeyBytes,
+                       prevVp8Err, prevFb, prevAuthDrop, true);
     }
 
     void run() {
@@ -967,8 +1171,10 @@ class Desktop {
         startedAtUs = -1;
         startedAtNs = -1;
         firstEncLogged = false;
-        firstTxLogged = false;
+        lastFirstAdmittedEpoch = 0;
+        lastFirstTxEpoch = 0;
         encFallbackCount = 0;
+        hm_set_tx_observer(&Desktop::onTxWritten, this);
         avc.resetPerf();
         vp8EncIn = 0;
         vp8EncOut = 0;
@@ -1008,6 +1214,7 @@ class Desktop {
         avc.setTaggedPacketCallback(nullptr, nullptr);
         avc.setPacketCallback(nullptr, nullptr);
         avc.close();
+        hm_set_tx_observer(nullptr, nullptr);
         surfaceCaptureActive.store(false);
 #if HMDESK_PERF_OBS
         {

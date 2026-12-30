@@ -50,12 +50,31 @@ std::atomic<uint64_t> perfSurfaceSubmitted{0};
 std::atomic<uint64_t> perfSurfaceSkipped{0};
 std::atomic<uint64_t> perfSubmitError{0};
 std::atomic<int> renderPathPref{HMDESK_RENDER_PATH};
-std::atomic<int> activeRenderPath{hm_ctrl::kRenderPathPixelMap};
+hm_ctrl::RenderPathState renderPathState(HMDESK_RENDER_PATH);
 std::atomic<bool> activeLowLatency{false};
 std::atomic<int> activeStreamW{0};
 std::atomic<int> activeStreamH{0};
 std::atomic<uint64_t> surfaceChangeSeq{0};
 hm_ctrl::SurfaceRenderer surfaceRenderer;
+
+void emitRenderPathEvent(const std::string& runId, uint64_t gen, Clock::time_point origin,
+                         const char* stage) {
+#if HMDESK_PERF_OBS
+    const auto rp = renderPathState.snapshot();
+    char extra[192];
+    std::snprintf(extra, sizeof(extra),
+                  "\"stage\":\"%s\",\"requested\":\"%s\",\"active\":\"%s\",\"fallback\":\"%s\","
+                  "\"low_latency\":%d",
+                  stage, hm_ctrl::renderPathName(rp.requested), hm_ctrl::renderPathName(rp.active),
+                  hm_ctrl::renderFallbackReasonName(rp.fallback), activeLowLatency.load() ? 1 : 0);
+    perf::emitEvent(runId, "controller", "ui", gen, 0, "render_path_state", perf::nowUsSince(origin), extra);
+#else
+    (void)runId;
+    (void)gen;
+    (void)origin;
+    (void)stage;
+#endif
+}
 perf::Hist perfSnapshotHist{};
 perf::Hist perfSubmitGapHist{};
 bool perfHasPrevSubmit = false;
@@ -299,15 +318,19 @@ void decodeLoop() {
             perfSubmitGapHist.drainTo(gapH);
         }
         {
+            const auto rp = renderPathState.snapshot();
             char nBuf[128];
+            char gBuf[128];
             std::snprintf(nBuf, sizeof(nBuf), "\"ui_submitted\":%llu,\"submit_error\":%llu",
                           static_cast<unsigned long long>(sub - prevSub),
                           static_cast<unsigned long long>(subErr - prevSubErr));
+            std::snprintf(gBuf, sizeof(gBuf), "\"req_path\":%d,\"active_path\":%d,\"fb_reason\":%d",
+                          rp.requested, rp.active, static_cast<int>(rp.fallback));
             std::string hJson;
             bool comma = false;
             perf::appendHistField(hJson, comma, "snapshot_us", snapH);
             perf::appendHistField(hJson, comma, "submit_gap_us", gapH);
-            perf::emitWindow(myRun, "controller", "ui", myGen, 0, "measure", perfIndex, tUs, dtUs, nBuf, "",
+            perf::emitWindow(myRun, "controller", "ui", myGen, 0, "measure", perfIndex, tUs, dtUs, nBuf, gBuf,
                              hJson);
             prevSub = sub;
             prevSubErr = subErr;
@@ -337,7 +360,7 @@ void decodeLoop() {
             if (h264Opened && (h264SurfaceModeOpen != wantSurf ||
                                (h264SurfaceModeOpen && h264ActiveSurfaceGen != nextGen))) {
                 closeH264();
-                activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                renderPathState.deactivateToPixelMap();
                 mySnapGen = snapshotStore.resetGeneration();
                 ctrl_refresh();
             }
@@ -347,10 +370,13 @@ void decodeLoop() {
         const int n = ctrl_pop_video(packet.data(), packet.size(), &pktCodec, &pktKey);
         if (n > 0) {
             if (pktCodec == 8) {
+                if (renderPathState.requested() == hm_ctrl::kRenderPathDecoderSurface) {
+                    renderPathState.fallbackToPixelMap(hm_ctrl::RenderFallbackReason::Vp8Forced);
+                }
                 if (h264SurfaceModeOpen) {
                     closeH264();
-                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
                     mySnapGen = snapshotStore.resetGeneration();
+                    emitRenderPathEvent(myRun, myGen, perfOrigin, "vp8_forced");
                 }
                 if (!vpxOk) {
                     decError = -501;
@@ -421,7 +447,7 @@ void decodeLoop() {
                      h264SurfaceModeOpen != wantSurface ||
                      (h264SurfaceModeOpen && h264ActiveSurfaceGen != curSurfGen))) {
                     closeH264();
-                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                    renderPathState.deactivateToPixelMap();
                     mySnapGen = snapshotStore.resetGeneration();
                     ctrl_refresh();
                 }
@@ -433,21 +459,24 @@ void decodeLoop() {
                         if (h264Opened) {
                             h264SurfaceModeOpen = true;
                             h264ActiveSurfaceGen = curSurfGen;
-                            activeRenderPath.store(hm_ctrl::kRenderPathDecoderSurface);
+                            renderPathState.activateSurface();
                             activeLowLatency.store(h264Dec.isLowLatency());
                             activeStreamW.store(h264Dec.streamW());
                             activeStreamH.store(h264Dec.streamH());
+                            emitRenderPathEvent(myRun, myGen, perfOrigin, "open_surface_ok");
                         } else {
                             failedSurfaceGen = curSurfGen;
+                            renderPathState.fallbackToPixelMap(
+                                hm_ctrl::RenderFallbackReason::DecoderOpenFailed);
                             perf::emitEvent(myRun, "controller", "dec", myGen, 0, "path_fallback",
                                             perf::nowUsSince(perfOrigin),
                                             "\"from\":\"surface\",\"to\":\"pixelmap\"");
+                            emitRenderPathEvent(myRun, myGen, perfOrigin, "open_surface_fallback");
                             OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
                                          "h264_surface_fallback=1 err=%{public}d", h264Dec.lastError());
                             h264Opened = h264Dec.open(peerW, peerH, h264PreferHw);
                             h264SurfaceModeOpen = false;
                             h264ActiveSurfaceGen = 0;
-                            activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
                             activeLowLatency.store(h264Dec.isLowLatency());
                             mySnapGen = snapshotStore.resetGeneration();
                             ctrl_refresh();
@@ -456,8 +485,9 @@ void decodeLoop() {
                         h264Opened = h264Dec.open(peerW, peerH, h264PreferHw);
                         h264SurfaceModeOpen = false;
                         h264ActiveSurfaceGen = 0;
-                        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+                        renderPathState.deactivateToPixelMap();
                         activeLowLatency.store(h264Dec.isLowLatency());
+                        emitRenderPathEvent(myRun, myGen, perfOrigin, "open_pixelmap");
                     }
                     decoderKind = h264Opened ? (h264Dec.isHw() ? 1 : 2) : 0;
                     OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
@@ -505,16 +535,19 @@ void decodeLoop() {
                 if (renderErr) {
                     failedSurfaceGen = h264ActiveSurfaceGen;
                 }
+                renderPathState.fallbackToPixelMap(
+                    renderErr ? hm_ctrl::RenderFallbackReason::RuntimeError
+                              : hm_ctrl::RenderFallbackReason::SurfaceDetached);
                 perf::emitEvent(myRun, "controller", "dec", myGen, 0, "path_fallback",
                                 perf::nowUsSince(perfOrigin),
                                 renderErr ? "\"from\":\"surface_err\",\"to\":\"pixelmap\""
                                           : "\"from\":\"surface_detach\",\"to\":\"pixelmap\"");
+                emitRenderPathEvent(myRun, myGen, perfOrigin, "runtime_fallback");
                 OH_LOG_Print(LOG_APP, LOG_INFO, 0x3301, "HMDeskCtrl",
                              "h264_surface_runtime_fallback=1 err=%{public}d surf_errs=%{public}llu",
                              h264Dec.lastError(),
                              static_cast<unsigned long long>(h264Dec.surfaceErrorTotal()));
                 closeH264();
-                activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
                 mySnapGen = snapshotStore.resetGeneration();
                 ctrl_refresh();
             }
@@ -540,17 +573,20 @@ void decodeLoop() {
                     if (h264Opened) {
                         h264SurfaceModeOpen = true;
                         h264ActiveSurfaceGen = retryGen;
-                        activeRenderPath.store(hm_ctrl::kRenderPathDecoderSurface);
+                        renderPathState.activateSurface();
                         activeLowLatency.store(h264Dec.isLowLatency());
                     } else {
                         failedSurfaceGen = retryGen;
+                        renderPathState.fallbackToPixelMap(
+                            hm_ctrl::RenderFallbackReason::DecoderOpenFailed);
                         h264Opened = h264Dec.open(w, h, false);
-                        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
                         activeLowLatency.store(h264Dec.isLowLatency());
                     }
                 } else {
+                    if (wasSurface) {
+                        renderPathState.fallbackToPixelMap(hm_ctrl::RenderFallbackReason::SurfaceDetached);
+                    }
                     h264Opened = h264Dec.open(w, h, false);
-                    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
                     activeLowLatency.store(h264Dec.isLowLatency());
                 }
                 decoderKind = h264Opened ? 2 : 0;
@@ -596,7 +632,7 @@ void decodeLoop() {
                     perf::nowUsSince(perfOrigin));
 
     closeH264();
-    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+    renderPathState.deactivateToPixelMap();
     activeLowLatency.store(false);
     if (vpxOk) {
         vpx_codec_destroy(&ctx);
@@ -620,7 +656,7 @@ void resetStats() {
     perfSurfaceSubmitted = 0;
     perfSurfaceSkipped = 0;
     perfSubmitError = 0;
-    activeRenderPath = hm_ctrl::kRenderPathPixelMap;
+    renderPathState.reset(renderPathPref.load());
     activeLowLatency = false;
     activeStreamW = 0;
     activeStreamH = 0;
@@ -730,7 +766,9 @@ napi_value Connect(napi_env env, napi_callback_info info) {
     if (rc != 0) {
         return num(env, rc);
     }
-    perf::emitEvent(perfRunId, "controller", "session", perfGen.load(), 0, "connect_started", 0);
+    const char* qAge = ctrl_queue_age_enabled() ? "\"queue_age\":1" : "\"queue_age\":0";
+    perf::emitEvent(perfRunId, "controller", "session", perfGen.load(), 0, "connect_started", 0, qAge);
+    emitRenderPathEvent(perfRunId, perfGen.load(), perfOrigin, "connect_started");
     running = true;
     decoderThread = std::thread(decodeLoop);
     return num(env, 0);
@@ -784,7 +822,10 @@ napi_value Status(napi_env env, napi_callback_info) {
     put("decSkipped", static_cast<double>(perfDecSkip.load() + perfSurfaceSkipped.load()));
     put("decOverwritten", static_cast<double>(decOverwrittenFrames.load()));
     put("uiSubmitted", static_cast<double>(perfUiSubmitted.load() + perfSurfaceSubmitted.load()));
-    put("renderPath", activeRenderPath.load());
+    const auto rp = renderPathState.snapshot();
+    put("requestedRenderPath", rp.requested);
+    put("renderPath", rp.active);
+    put("renderFallback", static_cast<int>(rp.fallback));
     put("lowLatency", activeLowLatency.load() ? 1 : 0);
     put("streamW", activeStreamW.load() > 0 ? activeStreamW.load() : w);
     put("streamH", activeStreamH.load() > 0 ? activeStreamH.load() : h);
@@ -939,7 +980,7 @@ napi_value SetRenderSurface(napi_env env, napi_callback_info info) {
     if (argc != 3 || !readString(env, a[0], idStr, 32) || !hm_ctrl::parseSurfaceId(idStr.c_str(), surfaceId) ||
         napi_get_value_int32(env, a[1], &w) != napi_ok || napi_get_value_int32(env, a[2], &h) != napi_ok) {
         surfaceRenderer.detach(0);
-        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+        renderPathState.fallbackToPixelMap(hm_ctrl::RenderFallbackReason::AttachFailed);
         activeLowLatency.store(false);
         surfaceChangeSeq.fetch_add(1);
         if (running.load()) {
@@ -951,7 +992,7 @@ napi_value SetRenderSurface(napi_env env, napi_callback_info info) {
     bool replaced = false;
     const bool ok = surfaceRenderer.attach(surfaceId, w, h, &gen, &replaced);
     if (!ok) {
-        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+        renderPathState.fallbackToPixelMap(hm_ctrl::RenderFallbackReason::AttachFailed);
         activeLowLatency.store(false);
         surfaceChangeSeq.fetch_add(1);
         if (running.load()) {
@@ -967,7 +1008,7 @@ napi_value SetRenderSurface(napi_env env, napi_callback_info info) {
 
 napi_value ClearRenderSurface(napi_env env, napi_callback_info) {
     surfaceRenderer.detach(0);
-    activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
+    renderPathState.deactivateToPixelMap();
     activeLowLatency.store(false);
     surfaceChangeSeq.fetch_add(1);
     if (running.load()) {
@@ -986,8 +1027,8 @@ napi_value SetRenderPath(napi_env env, napi_callback_info info) {
         return boolean(env, false);
     }
     renderPathPref.store(path);
+    renderPathState.setRequested(path);
     if (path == hm_ctrl::kRenderPathPixelMap) {
-        activeRenderPath.store(hm_ctrl::kRenderPathPixelMap);
         activeLowLatency.store(false);
     }
     surfaceChangeSeq.fetch_add(1);

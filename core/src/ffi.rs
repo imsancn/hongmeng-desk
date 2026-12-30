@@ -9,7 +9,7 @@ use crate::{
     perf::{PerfHist, PERF_SNAPSHOT_VERSION},
 };
 use std::{
-    ffi::{c_char, CStr},
+    ffi::{c_char, c_void, CStr},
     path::Path,
     sync::{Arc, Mutex},
     thread,
@@ -17,6 +17,34 @@ use std::{
 use zeroize::Zeroizing;
 
 static ACTIVE: Mutex<Option<Arc<Host>>> = Mutex::new(None);
+
+pub type TxObserverFn = extern "C" fn(epoch: u32, tx_ok: u64, bytes: u64, ud: *mut c_void);
+
+#[derive(Clone, Copy)]
+struct TxObserver {
+    cb: TxObserverFn,
+    ud: usize,
+}
+
+static TX_OBSERVER: Mutex<Option<TxObserver>> = Mutex::new(None);
+
+pub(crate) fn notify_tx_written(epoch: u32, tx_ok: u64, bytes: u64) {
+    let obs = *TX_OBSERVER.lock().unwrap();
+    if let Some(obs) = obs {
+        (obs.cb)(epoch, tx_ok, bytes, obs.ud as *mut c_void);
+    }
+}
+
+/// # Safety
+/// When `cb` is `Some`, `ud` must stay valid until `hm_set_tx_observer(None, null)` returns.
+#[no_mangle]
+pub unsafe extern "C" fn hm_set_tx_observer(cb: Option<TxObserverFn>, ud: *mut c_void) {
+    let mut slot = TX_OBSERVER.lock().unwrap();
+    *slot = cb.map(|f| TxObserver {
+        cb: f,
+        ud: ud as usize,
+    });
+}
 
 #[cfg(feature = "controller")]
 pub(crate) fn has_host() -> bool {
@@ -280,8 +308,81 @@ pub extern "C" fn hm_resume_active() {
     if let Some(host) = current() {
         let mut s = host.lock();
         s.request_key();
-        s.perf.epoch = s.perf.epoch.wrapping_add(1).max(1);
+        s.advance_epoch();
     }
+}
+
+#[no_mangle]
+pub extern "C" fn hm_set_capture_gen(capture_gen: u64) {
+    if let Some(host) = current() {
+        host.set_capture_gen(capture_gen);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn hm_current_epoch() -> u32 {
+    current().map_or(0, |host| host.lock().perf.epoch)
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub struct HostAuthSnapshotV1 {
+    pub version: u32,
+    pub struct_size: u32,
+    pub phase: i32,
+    pub codec: i32,
+    pub epoch: u32,
+    pub unattended: u8,
+    pub require_encrypted: u8,
+    pub encrypted: u8,
+    pub lease_active: u8,
+    pub os_capture: u8,
+    pub peer_present: u8,
+    pub _pad: [u8; 2],
+    pub _pad2: u32,
+    pub capture_gen: u64,
+}
+
+/// # Safety
+/// `out` must point to a writable, properly aligned `HostAuthSnapshotV1` initialized with
+/// `version = PERF_SNAPSHOT_VERSION` and `struct_size = size_of::<HostAuthSnapshotV1>()`.
+#[no_mangle]
+pub unsafe extern "C" fn hm_auth_snapshot(out: *mut HostAuthSnapshotV1) -> bool {
+    if out.is_null() {
+        return false;
+    }
+    let dst = unsafe { &mut *out };
+    if dst.version != PERF_SNAPSHOT_VERSION
+        || dst.struct_size != std::mem::size_of::<HostAuthSnapshotV1>() as u32
+    {
+        return false;
+    }
+    let Some(host) = current() else {
+        *dst = HostAuthSnapshotV1 {
+            version: PERF_SNAPSHOT_VERSION,
+            struct_size: std::mem::size_of::<HostAuthSnapshotV1>() as u32,
+            ..Default::default()
+        };
+        return true;
+    };
+    let s = host.lock();
+    *dst = HostAuthSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<HostAuthSnapshotV1>() as u32,
+        phase: s.phase as i32,
+        codec: s.codec as i32,
+        epoch: s.perf.epoch,
+        unattended: u8::from(s.lease.is_some()),
+        require_encrypted: u8::from(host.require_encrypted(&s)),
+        encrypted: u8::from(s.encrypted),
+        lease_active: u8::from(s.lease_active()),
+        os_capture: u8::from(s.os_capture),
+        peer_present: u8::from(!s.peer_id.is_empty()),
+        _pad: [0; 2],
+        _pad2: 0,
+        capture_gen: s.capture_gen,
+    };
+    true
 }
 
 #[no_mangle]
@@ -383,6 +484,44 @@ pub extern "C" fn hm_need_key() -> bool {
 /// # Safety
 /// The encoder owns the indicated bytes until the call returns.
 #[no_mangle]
+pub unsafe extern "C" fn hm_frame_tagged(
+    codec: i32,
+    data: *const u8,
+    len: usize,
+    pts: i64,
+    key: bool,
+    capture_gen: u64,
+    epoch: u32,
+) -> bool {
+    let codec = match codec {
+        8 => Codec::Vp8,
+        264 => Codec::H264,
+        _ => return false,
+    };
+    if data.is_null() || len == 0 || len > MAX_FRAME {
+        if let Some(host) = current() {
+            let mut s = host.lock();
+            if matches!(s.phase, Phase::Arming | Phase::Capturing | Phase::Sharing) {
+                s.request_key();
+            }
+        }
+        return false;
+    }
+    current().is_some_and(|host| {
+        host.submit_tagged(
+            codec,
+            std::slice::from_raw_parts(data, len),
+            pts,
+            key,
+            capture_gen,
+            epoch,
+        )
+    })
+}
+
+/// # Safety
+/// The encoder owns the indicated bytes until the call returns.
+#[no_mangle]
 pub unsafe extern "C" fn hm_frame(
     codec: i32,
     data: *const u8,
@@ -417,6 +556,7 @@ pub struct HostPerfSnapshotV1 {
     pub queue_frames: u32,
     pub tx_admitted: u64,
     pub tx_rejected: u64,
+    pub tx_attempts: u64,
     pub tx_ok: u64,
     pub tx_bytes: u64,
     pub write_error: u64,
@@ -465,6 +605,7 @@ pub unsafe extern "C" fn hm_perf_snapshot(out: *mut HostPerfSnapshotV1, reset_hi
         queue_frames: s.frames.len() as u32,
         tx_admitted: s.perf.tx_admitted,
         tx_rejected: s.perf.tx_rejected,
+        tx_attempts: s.perf.tx_attempts,
         tx_ok: s.perf.tx_ok,
         tx_bytes: s.perf.tx_bytes,
         write_error: s.perf.write_error,

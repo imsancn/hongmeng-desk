@@ -85,7 +85,81 @@ class OhH264Encoder {
     void setSessionTag(uint64_t captureGen, uint32_t sendEpoch) {
         sessionCaptureGen_.store(captureGen);
         sessionSendEpoch_.store(sendEpoch);
+        if (!opened_)
+            surfaceBarrier_.reset(captureGen, sendEpoch);
     }
+
+    // Advances the session tag and clears parameter-set cache and in-flight input
+    // provenance so late pre-barrier callbacks cannot be misattributed to newEpoch.
+    // Never advances sessionCaptureGen_/sessionSendEpoch_ until flush+start succeed.
+    // On Surface flush failure, latches surfaceBarrier_ into Failed (halting all
+    // delivery until the caller stops or rebuilds the encoder cleanly).
+    bool flushAndAdvanceEpoch(uint64_t captureGen, uint32_t newEpoch) {
+        const bool isSurface = surfaceMode_.load();
+        if (isSurface)
+            surfaceBarrier_.beginFlush();
+        {
+            std::lock_guard<std::mutex> lock(outMtx_);
+            csd_.clear();
+            csdEpoch_ = 0;
+        }
+        tagTracker_.clear();
+        const uint64_t curEncGen = encGen_.load();
+        if (curEncGen != 0)
+            pendingKeyGen_.store(curEncGen);
+        if (isSurface) {
+            if (!opened_ || !codec_ || !venc_.flush || !venc_.start) {
+                lastError_ = -734;
+                surfaceBarrier_.markFailed();
+                return false;
+            }
+            OH_AVErrCode rc = venc_.flush(codec_);
+            if (rc != AV_ERR_OK) {
+                lastError_ = rc;
+                surfaceBarrier_.markFailed();
+                return false;
+            }
+            rc = venc_.start(codec_);
+            if (rc != AV_ERR_OK) {
+                lastError_ = rc;
+                surfaceBarrier_.markFailed();
+                return false;
+            }
+            sessionCaptureGen_.store(captureGen);
+            sessionSendEpoch_.store(newEpoch);
+            surfaceBarrier_.completeFlush(captureGen, newEpoch);
+            requestKeyframe();
+            return true;
+        }
+        if (!opened_ || !codec_ || !venc_.flush || !venc_.start) {
+            lastError_ = -734;
+            return false;
+        }
+        OH_AVErrCode rc = venc_.flush(codec_);
+        if (rc != AV_ERR_OK) {
+            lastError_ = rc;
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(inMtx_);
+            inputs_.clear();
+        }
+        rc = venc_.start(codec_);
+        if (rc != AV_ERR_OK) {
+            lastError_ = rc;
+            return false;
+        }
+        sessionCaptureGen_.store(captureGen);
+        sessionSendEpoch_.store(newEpoch);
+        requestKeyframe();
+        return true;
+    }
+
+    bool isSurfaceBarrierFailed() const { return surfaceBarrier_.isFailed(); }
+
+    void failSurfaceBarrier() { surfaceBarrier_.markFailed(); }
+
+    uint64_t unmatchedTagCount() const { return tagTracker_.unmatchedCount(); }
 
     bool isHw() const { return hwActive_; }
     bool isSurfaceMode() const { return surfaceMode_.load(); }
@@ -245,7 +319,8 @@ class OhH264Encoder {
     }
 
     EncodeResult encodeRgba(const uint8_t* rgba, int w, int h, size_t srcStrideBytes, bool bgra,
-                            int64_t ptsUs, bool forceKey) {
+                            int64_t ptsUs, bool forceKey, uint64_t inputCaptureGen = 0,
+                            uint32_t inputSendEpoch = 0) {
         if (!opened_ || closing_.load() || surfaceMode_.load())
             return EncodeResult::Closing;
         if (fatalError_.load() != 0)
@@ -293,7 +368,12 @@ class OhH264Encoder {
                 return EncodeResult::Busy;
             item = inputs_.front();
             inputs_.pop_front();
+            if (ptsUs <= lastInputPtsUs_)
+                ptsUs = lastInputPtsUs_ + 1;
+            lastInputPtsUs_ = ptsUs;
         }
+        const uint64_t tagGen = inputCaptureGen != 0 ? inputCaptureGen : sessionCaptureGen_.load();
+        const uint32_t tagEpoch = inputSendEpoch != 0 ? inputSendEpoch : sessionSendEpoch_.load();
 #if HMDESK_PERF_OBS
         {
             const int64_t waitUs = std::chrono::duration_cast<std::chrono::microseconds>(
@@ -374,8 +454,10 @@ class OhH264Encoder {
             (void)venc_.pushIn(codec_, item.index);
             return EncodeResult::Fatal;
         }
+        tagTracker_.recordInput(ptsUs, tagGen, tagEpoch);
         const OH_AVErrCode rc = venc_.pushIn(codec_, item.index);
         if (rc != AV_ERR_OK) {
+            tagTracker_.cancelInput(ptsUs);
 #if HMDESK_PERF_OBS
             {
                 std::lock_guard<std::mutex> pl(perfMtx_);
@@ -456,11 +538,15 @@ class OhH264Encoder {
         {
             std::lock_guard<std::mutex> lock(inMtx_);
             inputs_.clear();
+            lastInputPtsUs_ = 0;
         }
         {
             std::lock_guard<std::mutex> lock(outMtx_);
             csd_.clear();
+            csdEpoch_ = 0;
         }
+        tagTracker_.clear();
+        surfaceBarrier_.markFailed();
     }
 
   private:
@@ -509,6 +595,7 @@ class OhH264Encoder {
         OH_AVErrCode (*prepare)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*start)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*stop)(OH_AVCodec*) = nullptr;
+        OH_AVErrCode (*flush)(OH_AVCodec*) = nullptr;
         OH_AVErrCode (*setParam)(OH_AVCodec*, OH_AVFormat*) = nullptr;
         OH_AVFormat* (*getInDesc)(OH_AVCodec*) = nullptr;
         OH_AVFormat* (*getOutDesc)(OH_AVCodec*) = nullptr;
@@ -601,6 +688,7 @@ class OhH264Encoder {
         ok = sym(hVenc, "OH_VideoEncoder_Prepare", venc_.prepare) && ok;
         ok = sym(hVenc, "OH_VideoEncoder_Start", venc_.start) && ok;
         ok = sym(hVenc, "OH_VideoEncoder_Stop", venc_.stop) && ok;
+        sym(hVenc, "OH_VideoEncoder_Flush", venc_.flush);
         sym(hVenc, "OH_VideoEncoder_SetParameter", venc_.setParam);
         sym(hVenc, "OH_VideoEncoder_GetInputDescription", venc_.getInDesc);
         sym(hVenc, "OH_VideoEncoder_GetOutputDescription", venc_.getOutDesc);
@@ -692,11 +780,15 @@ class OhH264Encoder {
         {
             std::lock_guard<std::mutex> lock(inMtx_);
             inputs_.clear();
+            lastInputPtsUs_ = 0;
         }
         {
             std::lock_guard<std::mutex> lock(outMtx_);
             csd_.clear();
+            csdEpoch_ = 0;
         }
+        tagTracker_.clear();
+        surfaceBarrier_.reset(sessionCaptureGen_.load(), sessionSendEpoch_.load());
         OH_AVCodecCallback cb{&OhH264Encoder::onError, &OhH264Encoder::onStreamChanged,
                               &OhH264Encoder::onNeedInput, &OhH264Encoder::onNewOutput};
         int rc = venc_.regCb(codec_, cb, this);
@@ -796,11 +888,15 @@ class OhH264Encoder {
         {
             std::lock_guard<std::mutex> lock(inMtx_);
             inputs_.clear();
+            lastInputPtsUs_ = 0;
         }
         {
             std::lock_guard<std::mutex> lock(outMtx_);
             csd_.clear();
+            csdEpoch_ = 0;
         }
+        tagTracker_.clear();
+        surfaceBarrier_.reset(sessionCaptureGen_.load(), sessionSendEpoch_.load());
         OH_AVCodecCallback cb{&OhH264Encoder::onError, &OhH264Encoder::onStreamChanged,
                               &OhH264Encoder::onNeedInput, &OhH264Encoder::onNewOutput};
         int rc = venc_.regCb(codec_, cb, this);
@@ -910,10 +1006,20 @@ class OhH264Encoder {
         const bool config = (attr.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA) != 0;
         const bool idr = hasNalType(data, len, 5);
         const bool key = idr || (attr.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME) != 0;
+        uint64_t outGen = 0;
+        uint32_t outEpoch = 0;
         std::vector<uint8_t> merged;
         {
             std::lock_guard<std::mutex> lock(outMtx_);
             if (config && !idr) {
+                uint32_t csdEp = sessionSendEpoch_.load();
+                if (surfaceMode_.load() && !surfaceBarrier_.acceptsCsd(csdEp)) {
+#if HMDESK_PERF_OBS
+                    std::lock_guard<std::mutex> pl(perfMtx_);
+                    ++perf_.stale_output;
+#endif
+                    return;
+                }
                 // Some encoders emit SPS and PPS as two consecutive codec buffers.
                 if (hasNalType(data, len, 7) || !hasNalType(data, len, 8))
                     csd_.clear();
@@ -922,9 +1028,30 @@ class OhH264Encoder {
                     return;
                 }
                 csd_.insert(csd_.end(), data, data + len);
+                csdEpoch_ = csdEp;
                 return;
             }
-            if (key && !csd_.empty() && !hasNalType(data, len, 7)) {
+            if (surfaceMode_.load()) {
+                const bool hasFullKey =
+                    key && ((hasNalType(data, len, 7) && hasNalType(data, len, 8) && idr) ||
+                            (!csd_.empty() && csdEpoch_ == surfaceBarrier_.activeSendEpoch() && idr));
+                if (!surfaceBarrier_.evaluateOutput(hasFullKey, outGen, outEpoch)) {
+#if HMDESK_PERF_OBS
+                    std::lock_guard<std::mutex> pl(perfMtx_);
+                    ++perf_.stale_output;
+#endif
+                    return;
+                }
+            } else if (!tagTracker_.consumeOutput(attr.pts, outGen, outEpoch)) {
+                // Cannot prove which (captureGen, sendEpoch) produced this output (e.g., late
+                // pre-flush buffer). Deterministically drop instead of tagging with live epoch.
+#if HMDESK_PERF_OBS
+                std::lock_guard<std::mutex> pl(perfMtx_);
+                ++perf_.stale_output;
+#endif
+                return;
+            }
+            if (key && !csd_.empty() && csdEpoch_ == outEpoch && !hasNalType(data, len, 7)) {
                 if (csd_.size() + len > 8 * 1024 * 1024) {
                     lastError_ = -716;
                     return;
@@ -970,8 +1097,7 @@ class OhH264Encoder {
                 pendingKeyGen_.compare_exchange_strong(expectedGen, 0);
             }
             if (taggedCb_) {
-                taggedCb_(data, len, attr.pts, key, sessionCaptureGen_.load(), sessionSendEpoch_.load(),
-                          pktUd_);
+                taggedCb_(data, len, attr.pts, key, outGen, outEpoch, pktUd_);
             } else {
                 pktCb_(data, len, attr.pts, key, pktUd_);
             }
@@ -1038,9 +1164,13 @@ class OhH264Encoder {
     std::mutex inMtx_;
     std::condition_variable inCv_;
     std::deque<InputItem> inputs_;
+    int64_t lastInputPtsUs_ = 0;
 
     std::mutex outMtx_;
     std::vector<uint8_t> csd_;
+    uint32_t csdEpoch_ = 0;
+    hm::InFlightTagTracker tagTracker_;
+    hm::SurfaceEpochBarrier surfaceBarrier_;
 
     std::mutex cbMtx_;
     PacketCallback pktCb_ = nullptr;

@@ -51,6 +51,27 @@ $profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
 
 本地已有交叉编译的 libvpx 时无须重复构建。准备新工具链时，把 libvpx 1.16.0 源码放在 `source/libvpx-1.16.0`、MSYS make 放在 `msys/usr/bin/make.exe`，在配置相同 `HMDESK_TOOL_HOME` 的 Git Bash 下运行 `bash tools/build-vpx.sh`。脚本同时编译 VP8 编码器与解码器，禁用示例、单元测试和 VP9。`tools/build-vpx-dec.sh` 已改为转发至 `tools/build-vpx.sh`。
 
+## 媒体与性能构建开关
+
+`tools/Build-App.ps1` 兼容 Windows PowerShell 5.1 与 PowerShell 7.2+，默认构建启用稳定性护栏与 `perf.v1` 观测，其余候选优化路径按需开启以便对照实测：
+
+| 参数 | 可选值 / 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- |
+| `-CapturePath` | `AutoCpu` / `GlReadback` / `EncoderSurface` / `GpuBlit` | `AutoCpu` | 被控端采屏与读回/直通路径 |
+| `-GpuBlitSwapRb` | 开关 | 关 | 启用 `GpuBlit` 时交换 R/B 通道 |
+| `-RenderPath` | `PixelMap` / `DecoderSurface` | `PixelMap` | 主控端渲染路径（`DecoderSurface` 为 `XComponent` 直渲染） |
+| `-DecLowLatency` | 开关 | 关 | 开启解码器低延迟提示 |
+| `-QueueAgePolicy` | 开关 | 关 | 开启 Rust `queue-age-policy` 帧年龄策略特性 |
+| `-AdaptBitrate` | 开关 | 关 | 开启 5 档（2–12 Mbps）滞回式动态码率调整 |
+| `-EncBitrateBps` | `2000000` / `3000000` / `5000000` / `8000000` / `12000000` | `5000000` | 初始编码目标码率（bps） |
+| `-EncGopMs` | `2000` / `5000` | `5000` | 关键帧间隔（ms） |
+| `-IdleThrottle` | 开关 | 关 | 开启静态桌面降采样节流（与无人值守零外发隔离） |
+| `-Nv12Ways` | `1` / `2` / `4` | `4` | RGBA/BGRA → NV12 并行线程数 |
+| `-EncWaitMs` | `1` / `2` / `3` | `2` | 编码输入等待预算（ms） |
+| `-FenceTimeoutMs` | `4` / `8` / `16` / `100` | `100` | 采屏 Fence 等待超时（ms） |
+| `-DisablePerfObs` | 开关 | 关（即默认启用） | 关闭 `perf.v1` 直方图观测 |
+| `-CandidateTag` | 字符串（`^[A-Za-z0-9._-]{1,64}$`） | 空 | 写入 `.build\app.json` 的对照标记 |
+
 ## 常见构建问题
 
 - Cargo 离线缺包时检查 `CARGO_HOME` 和锁文件对应版本。代码生成走 Rust protobuf-codegen，无须安装 protoc。

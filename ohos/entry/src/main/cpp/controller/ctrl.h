@@ -45,6 +45,7 @@ CtrlStatus ctrl_status();
 size_t ctrl_text(int32_t field, uint8_t* dst, size_t cap);
 int32_t ctrl_pop_video(uint8_t* out, size_t cap, int32_t* out_codec, int32_t* out_key);
 int32_t ctrl_pending_video();
+bool ctrl_queue_age_enabled();
 int32_t ctrl_wait_video(uint32_t timeout_ms);
 void ctrl_refresh();
 bool ctrl_set_options(bool read_only, bool clip_enabled);

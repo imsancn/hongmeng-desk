@@ -1,18 +1,49 @@
-#requires -Version 7.2
+#requires -Version 5.1
 # Build the unified HMDesk entry HAP. No signing, device access, tests or deployment.
+# Compatible with Windows PowerShell 5.1 and PowerShell 7.2+.
 [CmdletBinding()]
 param(
     [string]$Jdk = $env:JAVA_HOME,
     [string]$ToolHome = $env:HMDESK_TOOL_HOME,
     [string]$BuildRoot = "",
     [switch]$StatusOnly,
-    [string]$Reference = ""
+    [string]$Reference = "",
+    [ValidateSet('AutoCpu','GlReadback','EncoderSurface','GpuBlit')][string]$CapturePath = 'AutoCpu',
+    [ValidateSet('PixelMap','DecoderSurface')][string]$RenderPath = 'PixelMap',
+    [switch]$DecLowLatency,
+    [switch]$QueueAgePolicy,
+    [switch]$AdaptBitrate,
+    [ValidateSet(2000000,3000000,5000000,8000000,12000000)][int]$EncBitrateBps = 5000000,
+    [ValidateSet(2000,5000)][int]$EncGopMs = 5000,
+    [switch]$IdleThrottle,
+    [ValidateSet(1,2,4)][int]$Nv12Ways = 4,
+    [ValidateSet(1,2,3)][int]$EncWaitMs = 2,
+    [ValidateSet(4,8,16,100)][int]$FenceTimeoutMs = 100,
+    [switch]$DisablePerfObs,
+    [switch]$GpuBlitSwapRb,
+    [string]$CandidateTag = ""
 )
 $ErrorActionPreference = 'Stop'
+if ($CandidateTag -and $CandidateTag -notmatch '^[A-Za-z0-9._-]{1,64}$') {
+    throw "Invalid CandidateTag '$CandidateTag'. Allowed: ^[A-Za-z0-9._-]{1,64}$"
+}
 if (!$Jdk) { $Jdk = 'E:\app\Android\Android Studio\jbr' }
 $root = Split-Path -Parent $PSScriptRoot
 if (!$ToolHome) { $ToolHome = Join-Path $root '.local' }
 if (!$BuildRoot) { $BuildRoot = Join-Path $root '.build' }
+
+function ConvertTo-HashTableCompat($Obj) {
+    $ht = @{}
+    if ($null -eq $Obj) { return $ht }
+    foreach ($p in $Obj.PSObject.Properties) {
+        $ht[$p.Name] = $p.Value
+    }
+    return $ht
+}
+
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+    [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
+}
 
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
 . "$PSScriptRoot\App-Inputs.ps1"
@@ -21,14 +52,72 @@ $before = Get-AppInputs $root
 if ($StatusOnly) {
     if (!$Reference) { $Reference = $manifest }
     if (!(Test-Path -LiteralPath $Reference -PathType Leaf)) { throw 'Supply -Reference or build the app first.' }
-    $previous = Get-Content -LiteralPath $Reference -Raw | ConvertFrom-Json -AsHashtable
-    if ($previous.format -ne 2 -or !$previous.sources.Count) { throw 'Expected a unified HMDesk source manifest.' }
-    $changes = @(Get-AppChanges $previous.sources $before)
-    Write-Host "HMDesk $($previous.version). Changed files: $($changes.Count)"
+    $previousObj = Get-Content -LiteralPath $Reference -Raw | ConvertFrom-Json
+    $prevSources = ConvertTo-HashTableCompat $previousObj.sources
+    if ($previousObj.format -ne 2 -or !$prevSources.Count) { throw 'Expected a unified HMDesk source manifest.' }
+    $changes = @(Get-AppChanges $prevSources $before)
+    Write-Host "HMDesk $($previousObj.version). Changed files: $($changes.Count)"
     $changes
     return
 }
 if ($Reference) { throw 'Use -Reference only with -StatusOnly.' }
+
+$capturePathMap = @{
+    'AutoCpu' = 0
+    'GlReadback' = 1
+    'EncoderSurface' = 2
+    'GpuBlit' = 3
+}
+$renderPathMap = @{
+    'PixelMap' = 0
+    'DecoderSurface' = 1
+}
+$capturePathInt = $capturePathMap[$CapturePath]
+$renderPathInt = $renderPathMap[$RenderPath]
+$decLowLatInt = if ($DecLowLatency) { 1 } else { 0 }
+$adaptBitrateInt = if ($AdaptBitrate) { 1 } else { 0 }
+$idleThrottleInt = if ($IdleThrottle) { 1 } else { 0 }
+$perfObsInt = if ($DisablePerfObs) { 0 } else { 1 }
+$gpuBlitSwapRbInt = if ($GpuBlitSwapRb) { 1 } else { 0 }
+
+$rustFeatures = @('host','controller')
+if ($QueueAgePolicy) { $rustFeatures += 'queue-age-policy' }
+$rustFeaturesArg = ($rustFeatures -join ',')
+
+$cppDefines = @(
+    "-DHMDESK_CAPTURE_PATH=$capturePathInt",
+    "-DHMDESK_RENDER_PATH=$renderPathInt",
+    "-DHMDESK_DEC_LOW_LATENCY=$decLowLatInt",
+    "-DHMDESK_ADAPT_BITRATE=$adaptBitrateInt",
+    "-DHMDESK_ENC_BITRATE_BPS=${EncBitrateBps}LL",
+    "-DHMDESK_ENC_GOP_MS=$EncGopMs",
+    "-DHMDESK_IDLE_THROTTLE=$idleThrottleInt",
+    "-DHMDESK_NV12_WAYS=$Nv12Ways",
+    "-DHMDESK_ENC_WAIT_MS=$EncWaitMs",
+    "-DHMDESK_FENCE_TIMEOUT_MS=$FenceTimeoutMs",
+    "-DHMDESK_PERF_OBS=$perfObsInt",
+    "-DHMDESK_GPUBLIT_SWAP_RB=$gpuBlitSwapRbInt"
+)
+
+$buildOptions = [ordered]@{
+    candidateTag = $CandidateTag
+    capturePath = $CapturePath
+    renderPath = $RenderPath
+    decLowLatency = [bool]$DecLowLatency
+    queueAgePolicy = [bool]$QueueAgePolicy
+    adaptBitrate = [bool]$AdaptBitrate
+    encBitrateBps = $EncBitrateBps
+    encGopMs = $EncGopMs
+    idleThrottle = [bool]$IdleThrottle
+    nv12Ways = $Nv12Ways
+    encWaitMs = $EncWaitMs
+    fenceTimeoutMs = $FenceTimeoutMs
+    perfObs = !$DisablePerfObs
+    gpuBlitSwapRb = [bool]$GpuBlitSwapRb
+    rustFeatures = $rustFeatures
+    cppDefines = $cppDefines
+}
+
 $work = (Resolve-Path -LiteralPath $ToolHome).Path
 $Jdk = (Resolve-Path -LiteralPath $Jdk).Path
 $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -70,8 +159,15 @@ foreach ($v in $vars) { $saved[$v] = [Environment]::GetEnvironmentVariable($v) }
 
 function Invoke-AppBuildTool([string]$Name, [string]$Program, [string[]]$Arguments) {
     $log = Join-Path $art "$Name.log"
-    & $Program @Arguments *> $log
-    if ($LASTEXITCODE -ne 0) {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Program @Arguments 2>&1 | Out-File -LiteralPath $log -Encoding utf8
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+    if ($code -ne 0) {
         Get-Content -LiteralPath $log -Tail 24 | ForEach-Object { $_.Substring(0,[Math]::Min(260,$_.Length)) }
         throw "$Name failed. See $log"
     }
@@ -86,20 +182,21 @@ try {
     $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_LINKER = "$llvm\clang.exe"
     $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_OHOS_RUSTFLAGS = "-C link-arg=--target=x86_64-linux-ohos -C link-arg=--sysroot=$ndk\sysroot"
     Set-Location -LiteralPath $core
-    Invoke-AppBuildTool 'core-ohos' $cargo @('build','--lib','--release','--target',$target,'--no-default-features','--features','host,controller','--offline','--locked')
+    Invoke-AppBuildTool 'core-ohos' $cargo @('build','--lib','--release','--target',$target,'--no-default-features','--features',$rustFeaturesArg,'--offline','--locked')
     $lib = "$art\x86_64\libentry.so"
     $rs = "$env:CARGO_TARGET_DIR\$target\release\libhongmeng_desk.a"
     $flags = @('--target=x86_64-linux-ohos',"--sysroot=$ndk\sysroot",'-fPIC','-D__MUSL__','-std=c++17',
         '-Wall','-Wextra','-Werror','-fvisibility=hidden','-shared','-Wl,--no-undefined','-Wl,--gc-sections',
-        '-Wl,--exclude-libs,ALL','-Wl,-soname,libentry.so','-O2','-static-libstdc++',
-        "-I$vpx\include","$cpp\entry.cpp","$cpp\host\host_napi.cpp","$cpp\controller\controller_napi.cpp",$rs,"$vpx\lib\libvpx.a",'-lace_napi.z',
+        '-Wl,--exclude-libs,ALL','-Wl,-soname,libentry.so','-O2','-static-libstdc++') +
+        $cppDefines +
+        @("-I$vpx\include","$cpp\entry.cpp","$cpp\host\host_napi.cpp","$cpp\controller\controller_napi.cpp",$rs,"$vpx\lib\libvpx.a",'-lace_napi.z',
         '-lnative_avscreen_capture','-lnative_display_manager','-lnative_media_core','-lohinput','-lhilog_ndk.z',
         '-lnative_image','-lnative_window','-lEGL','-lGLESv3','-lm','-ldl','-o',$lib)
     Invoke-AppBuildTool 'native-link' "$llvm\clang++.exe" $flags
     # Both adapters, one Rust archive, one VP8 library and one N-API module.
     Invoke-AppBuildTool 'native-symbols' "$llvm\llvm-nm.exe" @('--defined-only',$lib)
     $defined = Get-Content -LiteralPath "$art\native-symbols.log" -Raw
-    foreach ($symbol in 'hm_begin','hm_activate','ctrl_connect','vpx_codec_vp8_cx','vpx_codec_vp8_dx') {
+    foreach ($symbol in 'hm_begin','hm_activate','hm_auth_snapshot','hm_frame_tagged','hm_set_tx_observer','ctrl_connect','ctrl_queue_age_enabled','vpx_codec_vp8_cx','vpx_codec_vp8_dx') {
         if ($defined -notmatch ('(?m)\s' + $symbol + '\s*$')) { throw "Missing linked symbol $symbol" }
     }
     Invoke-AppBuildTool 'native-strip' "$llvm\llvm-strip.exe" @('--strip-unneeded',$lib)
@@ -129,7 +226,7 @@ try {
     Copy-Item -LiteralPath $lib -Destination $libs
     Copy-Item -Path "$cpp\types\libentry\*" -Destination $mod
     Set-Location -LiteralPath $project
-    Set-Content -LiteralPath local.properties -Value ("sdk.dir=" + $sdk.Replace('\','/')) -Encoding utf8NoBOM
+    Write-Utf8NoBom (Join-Path $project 'local.properties') ("sdk.dir=" + $sdk.Replace('\','/'))
     $tasks = @($hvigor,'--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug',
         'default@GeneratePkgModuleJson','default@ProcessCompiledResources','default@DoNativeStrip',
         'default@BuildJS','default@CompileArkTS','default@MakePackInfo','default@SyscapTransform',
@@ -171,13 +268,13 @@ try {
     $report = [ordered]@{
         format=2; createdUtc=[DateTimeOffset]::UtcNow.ToString('o'); version=$version
         versionCode=$identity.versionCode; bundle=$identity.bundleName; api=23; abi='x86_64'
-        features=@('host','controller'); sources=$before
+        features=@('host','controller'); buildOptions=$buildOptions; sources=$before
         unsigned=[ordered]@{ file=[IO.Path]::GetFileName($final); bytes=(Get-Item -LiteralPath $final).Length
                              sha256=(Get-FileHash -LiteralPath $final).Hash.ToLowerInvariant() }
     }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifest -Encoding utf8NoBOM
+    Write-Utf8NoBom $manifest ($report | ConvertTo-Json -Depth 6)
     Write-Host "Unified source manifest $manifest ($($before.Count) inputs)"
-    Set-Content -LiteralPath "$art\ui-path.txt" -Value $project -Encoding utf8NoBOM
+    Write-Utf8NoBom "$art\ui-path.txt" $project
     Write-Host "Unsigned HAP $final ($((Get-Item -LiteralPath $final).Length) bytes, $([math]::Round($timer.Elapsed.TotalSeconds, 1)) s)"
     Get-FileHash -LiteralPath $final
 } finally {

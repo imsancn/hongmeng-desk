@@ -145,6 +145,8 @@ pub struct Frame {
     pub key: bool,
     pub pts: i64,
     pub enqueued_at: Instant,
+    pub capture_gen: u64,
+    pub epoch: u32,
 }
 
 #[derive(Default)]
@@ -152,6 +154,7 @@ pub struct HostPerf {
     pub epoch: u32,
     pub tx_admitted: u64,
     pub tx_rejected: u64,
+    pub tx_attempts: u64,
     pub tx_ok: u64,
     pub tx_bytes: u64,
     pub write_error: u64,
@@ -199,10 +202,16 @@ pub struct State {
     pub show_remote_cursor: bool,
     pub pongs: VecDeque<crate::wire::message::TestDelay>,
     pub socket: Option<TcpStream>,
+    pub capture_gen: u64,
     pub perf: HostPerf,
 }
 
 impl State {
+    pub fn advance_epoch(&mut self) -> u32 {
+        self.perf.epoch = self.perf.epoch.wrapping_add(1).max(1);
+        self.perf.epoch
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(self.phase, Phase::Ended | Phase::Failed)
     }
@@ -391,7 +400,11 @@ impl Host {
                 show_remote_cursor: false,
                 pongs: VecDeque::new(),
                 socket: None,
-                perf: HostPerf::default(),
+                capture_gen: 0,
+                perf: HostPerf {
+                    epoch: 1,
+                    ..HostPerf::default()
+                },
             }),
             tx_cv: Condvar::new(),
             input_cv: Condvar::new(),
@@ -434,11 +447,25 @@ impl Host {
         Ok(())
     }
 
+    pub fn require_encrypted(&self, s: &State) -> bool {
+        self.mode.encrypted() || s.lease.as_ref().is_some_and(|a| a.require_encrypted)
+    }
+
+    pub fn set_capture_gen(&self, capture_gen: u64) {
+        let mut s = self.lock();
+        s.capture_gen = capture_gen;
+        s.request_key();
+        if capture_gen != 0 {
+            s.advance_epoch();
+        }
+    }
+
     pub fn approve(&self) -> bool {
         let mut s = self.lock();
         if s.phase != Phase::Pending || s.lease.is_some() || s.remaining().is_zero() {
             return false;
         }
+        s.advance_epoch();
         s.transition(Phase::Capturing);
         true
     }
@@ -450,62 +477,111 @@ impl Host {
         }
     }
 
-    // Never block a codec callback on network I/O. A broken prediction chain must
-    // resume on an IDR, not on the next P frame. First key frame commits the stream.
-    pub fn submit(&self, codec: Codec, data: &[u8], pts: i64, key: bool) -> bool {
-        let accepted = {
-            let mut s = self.lock();
-            if s.phase == Phase::Arming && s.lease.is_some() {
-                // Never queue the probe or any pixels from before authentication.
-                if s.os_capture
-                    && !s.remaining().is_zero()
-                    && codec == s.codec
-                    && key
-                    && !data.is_empty()
-                    && data.len() <= MAX_FRAME
-                {
-                    s.key_needed = false;
-                    s.transition(Phase::Ready);
-                }
-                return false;
-            }
-            let enc_ok = !self.mode.encrypted() || s.encrypted;
-            if !s.os_capture
-                || !matches!(s.phase, Phase::Capturing | Phase::Sharing)
-                || (s.lease.is_some()
-                    && (!s.lease_active() || !enc_ok || s.peer_id.is_empty()))
-                || codec != s.codec
-                || s.remaining().is_zero()
+    fn submit_locked(
+        &self,
+        s: &mut State,
+        codec: Codec,
+        data: &[u8],
+        pts: i64,
+        key: bool,
+        capture_gen: u64,
+        epoch: u32,
+    ) -> bool {
+        if s.phase == Phase::Arming && s.lease.is_some() {
+            // Never queue the probe or any pixels from before authentication.
+            let gen_ok = s.capture_gen == 0 || capture_gen == s.capture_gen;
+            if s.os_capture
+                && gen_ok
+                && !s.remaining().is_zero()
+                && codec == s.codec
+                && key
+                && !data.is_empty()
+                && data.len() <= MAX_FRAME
             {
+                s.key_needed = false;
+                s.transition(Phase::Ready);
+            } else if !s.os_capture || !gen_ok {
                 s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
-                return false;
             }
+            return false;
+        }
+        let req_enc = self.require_encrypted(s);
+        let enc_ok = !req_enc || s.encrypted;
+        let phase_ok = matches!(s.phase, Phase::Capturing | Phase::Sharing);
+        let lease_ok = s.lease.is_none() || (s.lease_active() && !s.peer_id.is_empty());
+        let gen_ok = s.capture_gen == 0 || (capture_gen != 0 && capture_gen == s.capture_gen);
+        let epoch_ok = epoch != 0 && epoch == s.perf.epoch;
+        if !s.os_capture
+            || !phase_ok
+            || !lease_ok
+            || !enc_ok
+            || s.remaining().is_zero()
+            || !gen_ok
+            || !epoch_ok
+        {
+            s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
+            s.perf.unauthorized_tx = s.perf.unauthorized_tx.saturating_add(1);
+            return false;
+        }
+        if codec != s.codec || data.is_empty() || data.len() > MAX_FRAME {
             if data.is_empty() || data.len() > MAX_FRAME {
                 s.request_key();
                 s.dropped += 1;
-                s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
-                return false;
             }
-            if s.frames.len() >= MAX_QUEUE {
-                s.request_key();
-            }
-            if !key && s.key_needed {
-                s.dropped += 1;
-                s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
-                return false;
-            }
-            s.frames.push_back(Frame {
-                data: Bytes::copy_from_slice(data),
-                key,
-                pts,
-                enqueued_at: Instant::now(),
-            });
-            s.perf.tx_admitted = s.perf.tx_admitted.saturating_add(1);
-            s.key_needed = false;
-            if s.phase == Phase::Capturing {
-                s.transition(Phase::Sharing);
-            }
-            true
+            s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
+            return false;
+        }
+        if s.frames.len() >= MAX_QUEUE {
+            s.request_key();
+        }
+        if !key && s.key_needed {
+            s.dropped += 1;
+            s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
+            return false;
+        }
+        s.frames.push_back(Frame {
+            data: Bytes::copy_from_slice(data),
+            key,
+            pts,
+            enqueued_at: Instant::now(),
+            capture_gen,
+            epoch,
+        });
+        s.perf.tx_admitted = s.perf.tx_admitted.saturating_add(1);
+        s.key_needed = false;
+        if s.phase == Phase::Capturing {
+            s.transition(Phase::Sharing);
+        }
+        true
+    }
+
+    // Never block a codec callback on network I/O. A broken prediction chain must
+    // resume on an IDR, not on the next P frame. First key frame commits the stream.
+    pub fn submit_tagged(
+        &self,
+        codec: Codec,
+        data: &[u8],
+        pts: i64,
+        key: bool,
+        capture_gen: u64,
+        epoch: u32,
+    ) -> bool {
+        let accepted = {
+            let mut s = self.lock();
+            self.submit_locked(&mut s, codec, data, pts, key, capture_gen, epoch)
+        };
+        if accepted {
+            self.tx_cv.notify_one();
+        }
+        accepted
+    }
+
+    pub fn submit(&self, codec: Codec, data: &[u8], pts: i64, key: bool) -> bool {
+        let accepted = {
+            let mut s = self.lock();
+            let capture_gen = s.capture_gen;
+            let epoch = s.perf.epoch;
+            self.submit_locked(&mut s, codec, data, pts, key, capture_gen, epoch)
         };
         if accepted {
             self.tx_cv.notify_one();
@@ -519,6 +595,7 @@ impl Host {
             if s.terminal() {
                 return;
             }
+            s.advance_epoch();
             s.transition(if cause == Failure::None {
                 Phase::Ended
             } else {

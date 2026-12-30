@@ -250,6 +250,10 @@ pub struct ChannelWriter {
 }
 
 impl ChannelWriter {
+    pub fn is_encrypted(&self) -> bool {
+        self.cipher.is_some()
+    }
+
     fn encode_into<M: Proto>(&mut self, msg: &M, out: &mut BytesMut) -> io::Result<()> {
         let mut raw = msg.write_to_bytes().map_err(io::Error::other)?;
         if let Some(cipher) = self.cipher.as_mut() {

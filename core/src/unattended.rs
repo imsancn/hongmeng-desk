@@ -194,6 +194,7 @@ impl State {
         self.dropped = 0;
         self.key_needed = false;
         self.retry_delay = delay;
+        self.advance_epoch();
         self.transition(Phase::Reconnecting);
         Ok(delay)
     }

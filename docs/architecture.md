@@ -13,8 +13,12 @@
 | [screen_guard.h](../ohos/entry/src/main/cpp/host/screen_guard.h) | 订阅系统锁屏和熄屏事件，原生回调关闭授权 |
 | [network.rs](../core/src/network.rs) 和 [transport.rs](../core/src/transport.rs) | IPv4 监听、会合注册、中继响应、RustDesk 分帧与超时 |
 | [crypto.rs](../core/src/crypto.rs) 和 [protocol.rs](../core/src/protocol.rs) | KX v1、口令挑战应答、视频协商、权限与消息收发 |
-| [capture.h](../ohos/entry/src/main/cpp/host/capture.h)、[oh_h264_enc.h](../ohos/entry/src/main/cpp/host/oh_h264_enc.h) | 主屏授权、采屏状态、AVCodec、首帧监控与媒体资源释放 |
+| [capture.h](../ohos/entry/src/main/cpp/host/capture.h)、[capture_path.h](../ohos/entry/src/main/cpp/host/capture_path.h)、[display_surface.h](../ohos/entry/src/main/cpp/host/display_surface.h)、[pixels.h](../ohos/entry/src/main/cpp/host/pixels.h) | 主屏授权、采屏路径选择与回退、Surface/GPU 读回、4 路并行跨距 NV12/I420 转换 |
+| [pacer.h](../ohos/entry/src/main/cpp/host/pacer.h)、[rate_state.h](../ohos/entry/src/main/cpp/host/rate_state.h)、[enc_watchdog.h](../ohos/entry/src/main/cpp/host/enc_watchdog.h)、[oh_h264_enc.h](../ohos/entry/src/main/cpp/host/oh_h264_enc.h) | 无漂移有理数帧节拍、采屏帧率提示状态机、编码卡死看门狗、AVCodec 首帧监控与释放 |
+| [bitrate_ctrl.h](../ohos/entry/src/main/cpp/host/bitrate_ctrl.h)、[idle_throttle.h](../ohos/entry/src/main/cpp/host/idle_throttle.h) | 可选构建开关控制的滞回式码率自适应与静帧降采样节流（默认关闭，与无人值守零外发隔离） |
+| [perf_obs.h](../ohos/entry/src/main/cpp/shared/perf_obs.h) 和 [perf.rs](../core/src/perf.rs) | `perf.v1` 214 有限桶 + 1 溢出桶零隐私性能直方图与双端 ABI 常量 |
 | [input.rs](../core/src/input.rs) 和 [input.h](../ohos/entry/src/main/cpp/host/input.h) | RustDesk 到 OpenHarmony 键码映射、授权状态、队列、按键和按钮释放 |
+| [tests/native/](../tests/native/) | 9 组原生 C++ 单元测试，覆盖帧率状态机、节拍器、看门狗、跨距像素、Surface、自适应码率与跨进程回环桥接 |
 
 ## 逐次确认时序
 

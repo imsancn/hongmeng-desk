@@ -152,6 +152,7 @@ export struct ControllerPanel {
   private scroll: Scroller = new Scroller()
 
   aboutToAppear(): void {
+    this.renderPath = this.rawState.requestedRenderPath
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       this.book = new AddressBook(ctx)
@@ -231,7 +232,6 @@ export struct ControllerPanel {
       this.surfaceFailed = true
       this.activeSurfaceId = ''
       this.releaseMap()
-      native.setRenderPath(0)
       native.refresh()
     }
   }
@@ -260,7 +260,6 @@ export struct ControllerPanel {
     } catch {
       this.surfaceFailed = true
       this.detachSurface(true)
-      native.setRenderPath(0)
       native.refresh()
     }
   }
@@ -459,6 +458,7 @@ export struct ControllerPanel {
     this.releaseMap()
     this.notify('')
 
+    this.renderPath = native.status().requestedRenderPath
     native.setRenderPath(this.renderPath)
     const rc = native.connect(
       this.method, addr, relay, key, target.peerId, pw, this.unattended ? this.controllerId : '',
@@ -555,7 +555,7 @@ export struct ControllerPanel {
         this.rateGen = next.generation
         this.lastSample = 0
         this.lastDec = next.dec
-        this.lastUiSubmitted = this.uiSubmitted
+        this.lastUiSubmitted = next.uiSubmitted
         this.lastBytes = next.bytes
         this.decFps = '—'
         this.submitFps = '—'
@@ -564,14 +564,14 @@ export struct ControllerPanel {
       if (this.lastSample && now - this.lastSample >= 1000) {
         const elapsed = now - this.lastSample
         this.decFps = ((next.dec - this.lastDec) * 1000 / elapsed).toFixed(1)
-        this.submitFps = ((this.uiSubmitted - this.lastUiSubmitted) * 1000 / elapsed).toFixed(1)
+        this.submitFps = ((next.uiSubmitted - this.lastUiSubmitted) * 1000 / elapsed).toFixed(1)
         this.rate = ((next.bytes - this.lastBytes) * 8 / elapsed / 1000).toFixed(2)
         this.lastSample = 0
       }
       if (!this.lastSample) {
         this.lastSample = now
         this.lastDec = next.dec
-        this.lastUiSubmitted = this.uiSubmitted
+        this.lastUiSubmitted = next.uiSubmitted
         this.lastBytes = next.bytes
       }
     }
@@ -587,7 +587,9 @@ export struct ControllerPanel {
       next.height !== prev.height ||
       next.streamW !== prev.streamW ||
       next.streamH !== prev.streamH ||
+      next.requestedRenderPath !== prev.requestedRenderPath ||
       next.renderPath !== prev.renderPath ||
+      next.renderFallback !== prev.renderFallback ||
       next.lowLatency !== prev.lowLatency ||
       next.kbPerm !== prev.kbPerm ||
       next.clipPerm !== prev.clipPerm ||
@@ -601,7 +603,7 @@ export struct ControllerPanel {
       this.updateSurfaceLayout()
     }
 
-    if (this.shouldUseSurface() && prev.renderPath === 1 && next.renderPath === 0) {
+    if (this.shouldUseSurface() && (next.renderFallback !== 0 || (prev.renderPath === 1 && next.renderPath === 0))) {
       this.surfaceFailed = true
       this.detachSurface(false)
       this.releaseMap()
@@ -1150,7 +1152,9 @@ export struct ControllerPanel {
       DetailRow({ label: '远端分辨率', value: this.state.width + ' × ' + this.state.height, compact: true })
       DetailRow({ label: '当前解码器', value: codecLabel(this.state.codec, this.state.decoder), compact: true })
       DetailRow({ label: '渲染路径', value: this.state.renderPath === 1 ?
-        (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') : 'PixelMap', compact: true })
+        (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') :
+        (this.state.requestedRenderPath === 1 ?
+          'PixelMap（回退 #' + this.state.renderFallback + '）' : 'PixelMap'), compact: true })
       DetailRow({ label: '解码帧率 / 提交帧率', value: this.decFps + ' / ' + this.submitFps + ' fps', compact: true })
       DetailRow({ label: '视频码率', value: this.rate + ' Mbps', compact: true })
       DetailRow({ label: '网络往返时延', value: this.state.rttMs >= 0 ? this.state.rttMs + ' ms' : '等待探测', compact: true })

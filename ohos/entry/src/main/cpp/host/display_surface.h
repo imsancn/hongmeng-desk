@@ -62,6 +62,7 @@ struct Context {
     }
 #undef HMDESK_GL_FUNCTIONS
     EGLDisplay display = EGL_NO_DISPLAY;
+    EGLConfig eglConfig = nullptr;
     EGLContext ctx = EGL_NO_CONTEXT;
     EGLSurface target = EGL_NO_SURFACE;
     OH_NativeImage* image = nullptr;
@@ -686,6 +687,7 @@ struct GpuBlitContext {
 #undef HMDESK_BLIT_GL_FUNCTIONS
 
     EGLDisplay display = EGL_NO_DISPLAY;
+    EGLConfig eglConfig = nullptr;
     EGLContext ctx = EGL_NO_CONTEXT;
     EGLSurface target = EGL_NO_SURFACE;
     OH_NativeImage* image = nullptr;
@@ -768,6 +770,7 @@ struct GpuBlitContext {
                                 EGL_NONE};
         if (!eglChooseConfig(display, attrs, &config, 1, &count) || count < 1)
             return -452;
+        eglConfig = config;
         const EGLint ctxAttrs[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
         ctx = eglCreateContext(display, config, EGL_NO_CONTEXT, ctxAttrs);
         if (ctx == EGL_NO_CONTEXT)
@@ -892,6 +895,40 @@ struct GpuBlitContext {
             presentationTime(display, target, ptsNs);
         return eglSwapBuffers(display, target) == EGL_TRUE ? 0 : -466;
     }
+
+    // Detaches and destroys only the window EGLSurface bound to the old encoder window.
+    // Keeps EGLContext, OH_NativeImage, texture, and shader program alive on this thread.
+    void detachTarget() {
+        if (current) {
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            current = false;
+        }
+        if (target != EGL_NO_SURFACE) {
+            eglDestroySurface(display, target);
+            target = EGL_NO_SURFACE;
+        }
+    }
+
+    // Rebinds this GL context to a newly created encoder window after an encoder rebuild.
+    int reattachTarget(OHNativeWindow* encWindow) {
+        detachTarget();
+        if (!encWindow || display == EGL_NO_DISPLAY || !eglConfig || ctx == EGL_NO_CONTEXT || !program)
+            return -470;
+        target = eglCreateWindowSurface(display, eglConfig,
+                                        reinterpret_cast<EGLNativeWindowType>(encWindow), nullptr);
+        if (target == EGL_NO_SURFACE || !eglMakeCurrent(display, target, target, ctx)) {
+            if (target != EGL_NO_SURFACE) {
+                eglDestroySurface(display, target);
+                target = EGL_NO_SURFACE;
+            }
+            return -470;
+        }
+        current = true;
+        glUseProgram(program);
+        glViewport(0, 0, width, height);
+        glActiveTexture(GL_TEXTURE0);
+        return glGetError() == GL_NO_ERROR ? 0 : -470;
+    }
 };
 
 class Reader {
@@ -902,6 +939,16 @@ class Reader {
     std::condition_variable changed;
     bool done = true, ready = false;
     std::atomic<bool> stopFlag{true};
+    std::atomic<bool> idleWakePending{false};
+    bool blitSwapRequested = false;
+    bool blitForceDetach = false;
+    bool blitDetachedPermanently = false;
+    bool blitTargetAttached = false;
+    bool blitLoopExited = false;
+    uint64_t blitSwapSeq = 0;
+    uint64_t blitSwapAckSeq = 0;
+    int blitSwapRc = 0;
+    OHNativeWindow* blitSwapWin = nullptr;
     int error = 0;
     OHNativeWindow* sink = nullptr;
     bool pending = false;
@@ -927,17 +974,22 @@ class Reader {
     void runCpu(CpuContext& cpu, Send send, Fail fail, int intervalMs, int targetFps) {
         const int baseFps = targetFps > 0 ? targetFps : (intervalMs > 0 ? (1000 / intervalMs) : 60);
         int activePacerFps = baseFps;
+        uint64_t seenWakeCount = idleThrottle ? idleThrottle->wakeCount() : 0;
         RationalPacer pacer(activePacerFps);
         Clock::time_point nextLegacy{};
         for (;;) {
             {
                 std::unique_lock<std::mutex> lock(gate);
-                changed.wait(lock, [this] { return done || pending; });
+                changed.wait(lock, [this] { return done || pending || idleWakePending.load(); });
                 if (done)
                     break;
                 // Take and clear pending BEFORE unlocking so notifications arriving
                 // during consume() remain latched for the next iteration.
                 pending = false;
+                if (idleWakePending.exchange(false)) {
+                    pacer.reset();
+                    nextLegacy = {};
+                }
             }
             const auto now = Clock::now();
             const int64_t nowNs =
@@ -956,14 +1008,18 @@ class Reader {
             }
 #if HMDESK_IDLE_THROTTLE
             if (idleThrottle && idleThrottle->enabled()) {
+                const uint64_t curWake = idleThrottle->wakeCount();
                 const int desiredFps = idleThrottle->targetFps(nowNs / 1000000LL, baseFps);
-                if (desiredFps != activePacerFps) {
+                if (curWake != seenWakeCount || desiredFps != activePacerFps) {
+                    seenWakeCount = curWake;
                     activePacerFps = desiredFps;
                     pacer.setFps(activePacerFps);
+                    nextLegacy = {};
                 }
             }
 #else
             (void)activePacerFps;
+            (void)seenWakeCount;
 #endif
 #if HMDESK_RATIONAL_PACING
             const bool due = pacer.isDue(nowNs);
@@ -1007,6 +1063,8 @@ class Reader {
             std::lock_guard<std::mutex> lock(gate);
             sink = result ? nullptr : blit.window;
             error = result;
+            blitTargetAttached = (result == 0 && blit.target != EGL_NO_SURFACE);
+            blitLoopExited = (result != 0);
             ready = true;
             changed.notify_all();
         }
@@ -1017,12 +1075,71 @@ class Reader {
         const auto origin = Clock::now();
         int failures = 0;
         for (;;) {
+            bool doSwap = false;
+            OHNativeWindow* swapWin = nullptr;
+            uint64_t swapSeq = 0;
+            bool hadFrame = false;
             {
                 std::unique_lock<std::mutex> lock(gate);
-                changed.wait(lock, [this] { return done || pending; });
+                changed.wait(lock, [this] {
+                    return done || pending || blitSwapRequested ||
+                           (blitForceDetach && blitTargetAttached);
+                });
                 if (done)
                     break;
-                pending = false;
+                if (blitForceDetach) {
+                    if (blitTargetAttached || blitSwapRequested) {
+                        doSwap = true;
+                        swapWin = nullptr;
+                        swapSeq = blitSwapSeq;
+                        blitSwapRequested = false;
+                    }
+                } else if (blitSwapRequested) {
+                    doSwap = true;
+                    swapWin = blitSwapWin;
+                    swapSeq = blitSwapSeq;
+                    blitSwapRequested = false;
+                }
+                if (pending) {
+                    hadFrame = true;
+                    pending = false;
+                }
+            }
+            if (doSwap) {
+                int swapRc = 0;
+                if (swapWin == nullptr) {
+                    blit.detachTarget();
+                } else {
+                    swapRc = blit.reattachTarget(swapWin);
+                }
+                pacer.reset();
+                bool lateDetach = false;
+                {
+                    std::lock_guard<std::mutex> lock(gate);
+                    if (blitForceDetach && blit.target != EGL_NO_SURFACE) {
+                        lateDetach = true;
+                    } else {
+                        blitTargetAttached = (blit.target != EGL_NO_SURFACE);
+                        if (!blitTargetAttached)
+                            blitForceDetach = false;
+                        blitSwapRc = swapRc;
+                        if (swapSeq > blitSwapAckSeq)
+                            blitSwapAckSeq = swapSeq;
+                        changed.notify_all();
+                    }
+                }
+                if (lateDetach) {
+                    blit.detachTarget();
+                    std::lock_guard<std::mutex> lock(gate);
+                    blitTargetAttached = false;
+                    blitForceDetach = false;
+                    blitSwapRc = hm::kGpuBlitSwapTimeout;
+                    if (swapSeq > blitSwapAckSeq)
+                        blitSwapAckSeq = swapSeq;
+                    changed.notify_all();
+                }
+                if (!hadFrame)
+                    continue;
             }
             if (OH_NativeImage_UpdateSurfaceImage(blit.image)) {
                 if (++failures < 8)
@@ -1031,6 +1148,8 @@ class Reader {
                 break;
             }
             failures = 0;
+            if (blit.target == EGL_NO_SURFACE)
+                continue;
             const auto now = Clock::now();
             const int64_t nowNs =
                 std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
@@ -1049,7 +1168,18 @@ class Reader {
             }
             pacer.onConsumed(nowNs);
         }
-        // Keep the producer valid until AVScreenCapture has stopped and released it.
+        // Detach and destroy only the encoder EGLSurface before notifying exit; keep
+        // blit.window/OH_NativeImage alive until AVScreenCapture has stopped and released it.
+        blit.detachTarget();
+        {
+            std::lock_guard<std::mutex> lock(gate);
+            blitTargetAttached = false;
+            blitForceDetach = false;
+            blitLoopExited = true;
+            blitSwapRequested = false;
+            blitSwapAckSeq = blitSwapSeq;
+            changed.notify_all();
+        }
         std::unique_lock<std::mutex> lock(gate);
         changed.wait(lock, [this] { return done; });
     }
@@ -1131,6 +1261,35 @@ class Reader {
         changed.wait(lock, [this] { return done; });
     }
 
+    int swapGpuBlitTarget(OHNativeWindow* newEncWin) {
+        std::unique_lock<std::mutex> lock(gate);
+        if (done || blitLoopExited)
+            return hm::kGpuBlitSwapWorkerStopped;
+        if (blitDetachedPermanently)
+            return hm::kGpuBlitSwapTimeout;
+        if (newEncWin == nullptr && !blitTargetAttached && !blitSwapRequested)
+            return hm::kGpuBlitSwapOk;
+        const uint64_t reqSeq = ++blitSwapSeq;
+        blitSwapWin = newEncWin;
+        blitSwapRc = hm::kGpuBlitSwapWorkerStopped;
+        blitSwapRequested = true;
+        changed.notify_all();
+        if (!changed.wait_for(lock, std::chrono::seconds(2), [this, reqSeq] {
+                return done || blitLoopExited || blitSwapAckSeq >= reqSeq;
+            })) {
+            // Do not assume the GL thread stopped touching the current/requested window.
+            // Latch force-detach so it tears down EGLSurface once unblocked and never reattaches.
+            blitForceDetach = true;
+            blitDetachedPermanently = true;
+            blitSwapWin = nullptr;
+            blitSwapRequested = false;
+            discard.store(true);
+            changed.notify_all();
+            return hm::kGpuBlitSwapTimeout;
+        }
+        return (done || blitLoopExited) ? hm::kGpuBlitSwapWorkerStopped : blitSwapRc;
+    }
+
   public:
     // Drain the producer in standby, but avoid GPU readback of idle pixels.
     std::atomic<bool> discard{false};
@@ -1150,6 +1309,10 @@ class Reader {
         return out;
     }
     void setIdleThrottle(hm::IdleThrottle* throttle) { idleThrottle = throttle; }
+    void notifyIdleWake() {
+        idleWakePending.store(true);
+        changed.notify_one();
+    }
     int open(int w, int h, Send send, Fail fail, OHNativeWindow*& out, int intervalMs = 165,
              int targetFps = 0, bool preferGlReadback = false) {
         close();
@@ -1178,6 +1341,15 @@ class Reader {
         ready = false;
         done = false;
         stopFlag.store(false);
+        blitSwapRequested = false;
+        blitForceDetach = false;
+        blitDetachedPermanently = false;
+        blitTargetAttached = false;
+        blitLoopExited = false;
+        blitSwapSeq = 0;
+        blitSwapAckSeq = 0;
+        blitSwapRc = 0;
+        blitSwapWin = nullptr;
         error = 0;
         sink = nullptr;
         worker = std::thread([this, w, h, encWindow, fail, intervalMs, targetFps] {
@@ -1188,10 +1360,14 @@ class Reader {
         out = sink;
         return error;
     }
+    int reattachGpuBlitTarget(OHNativeWindow* newEncWin) { return swapGpuBlitTarget(newEncWin); }
+    int detachGpuBlitTarget() { return swapGpuBlitTarget(nullptr); }
     void close() {
         {
             std::lock_guard<std::mutex> lock(gate);
             done = true;
+            blitSwapRequested = false;
+            blitForceDetach = false;
             stopFlag.store(true);
             changed.notify_all();
         }

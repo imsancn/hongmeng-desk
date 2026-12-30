@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>HMDesk 1.0.2 会话视图与三层架构预览</title>
+<style>
+  :root {
+    --ink: #152E35;
+    --body: #364F58;
+    --muted: #60747D;
+    --paper: #FFFFFF;
+    --wash: #F5F8F9;
+    --line: #DFE7EA;
+    --teal: #00796D;
+    --soft: #DBF4EE;
+    --red: #B52F40;
+    --bg: #EEF3F6;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    font-family: "HarmonyOS Sans SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    color: var(--ink);
+  }
+  .canvas {
+    width: 1480px;
+    padding: 32px 36px 28px;
+    margin: 0 auto;
+  }
+  .board-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 22px;
+  }
+  .board-title { display: flex; align-items: center; gap: 14px; }
+  .board-title img { width: 44px; height: 44px; border-radius: 11px; }
+  .board-title h1 { margin: 0; font-size: 21px; font-weight: 700; }
+  .board-title p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+  .chips { display: flex; gap: 8px; }
+  .chip {
+    background: var(--paper); border: 1px solid var(--line); color: var(--body);
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 500;
+  }
+  .chip.accent { background: var(--soft); border-color: #BCE8DD; color: var(--teal); }
+
+  /* Section 1: Encrypted session mockup */
+  .sec-label {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px; padding: 0 4px; font-size: 13px; color: var(--body);
+  }
+  .sec-label strong { color: var(--ink); font-weight: 600; }
+  .sec-label span { color: var(--muted); font-size: 12px; }
+
+  .session-win {
+    background: var(--paper);
+    border-radius: 18px;
+    border: 1px solid #CFDCE1;
+    box-shadow: 0 12px 32px rgba(21, 46, 53, 0.08);
+    overflow: hidden;
+    margin-bottom: 26px;
+  }
+  .streambar {
+    height: 52px;
+    padding: 0 16px;
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .enc-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--teal); background: var(--soft);
+    padding: 4px 10px; border-radius: 8px;
+    font-size: 12.5px; font-weight: 600;
+  }
+  .perm-badge {
+    color: var(--body); font-size: 12.5px; font-weight: 600;
+    padding: 4px 9px; border-radius: 8px; background: var(--wash);
+  }
+  .peer-title {
+    font-size: 13.5px; color: var(--muted);
+    flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tool-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 6px 11px; border-radius: 8px; font-size: 12.5px; color: var(--body);
+  }
+  .tool-btn.active { background: var(--soft); color: var(--teal); font-weight: 600; }
+  .disc-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 34px; padding: 0 14px; border-radius: 8px;
+    background: var(--red); color: #fff; font-size: 13px; font-weight: 600;
+  }
+
+  .session-stage {
+    background: #0F1E2B;
+    height: 416px;
+    display: grid;
+    grid-template-columns: 1fr 380px;
+    padding: 16px;
+    gap: 16px;
+    position: relative;
+  }
+  .remote-screen {
+    border-radius: 10px;
+    background: linear-gradient(145deg, #163C4D 0%, #0E5860 52%, #1D8277 100%);
+    position: relative;
+    overflow: hidden;
+    border: 1px solid rgba(255,255,255,0.14);
+    box-shadow: 0 10px 28px rgba(0,0,0,0.35);
+  }
+  .wave1, .wave2 {
+    position: absolute; border-radius: 50%; opacity: 0.22;
+  }
+  .wave1 { width: 680px; height: 680px; background: radial-gradient(circle, #6EEFD8 0%, transparent 65%); right: -160px; top: -220px; }
+  .wave2 { width: 520px; height: 520px; background: radial-gradient(circle, #18364A 0%, transparent 70%); left: -120px; bottom: -220px; opacity: 0.45; }
+
+  .remote-app {
+    position: absolute; left: 46px; top: 34px; width: 490px; height: 266px;
+    background: rgba(255,255,255,0.96); border-radius: 12px;
+    box-shadow: 0 14px 36px rgba(9, 25, 34, 0.36); overflow: hidden;
+  }
+  .r-titlebar {
+    height: 32px; background: #F1F5F8; border-bottom: 1px solid #DFE7EA;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; font-size: 11.5px; color: #364F58;
+  }
+  .r-body { padding: 14px 16px; display: grid; grid-template-columns: 118px 1fr; gap: 12px; }
+  .r-nav { display: flex; flex-direction: column; gap: 6px; }
+  .r-nav div { height: 22px; border-radius: 6px; background: #EFF4F6; }
+  .r-nav div.on { background: #DBF4EE; }
+  .r-cards { display: flex; flex-direction: column; gap: 9px; }
+  .r-card { height: 54px; border-radius: 8px; background: #F5F8F9; border: 1px solid #E4ECEF; padding: 9px 11px; }
+  .r-bar { height: 8px; border-radius: 4px; background: #CFDCE1; width: 55%; margin-bottom: 7px; }
+  .r-bar.short { width: 36%; background: #A8DFD4; height: 6px; }
+  .r-chart {
+    height: 82px; border-radius: 8px; background: #EFFAF7; border: 1px solid #CDECE3;
+    display: flex; align-items: flex-end; gap: 8px; padding: 12px 14px;
+  }
+  .r-col { flex: 1; border-radius: 4px 4px 0 0; background: #14B8A6; opacity: 0.85; }
+  .cursor {
+    position: absolute; left: 372px; top: 170px;
+    filter: drop-shadow(0 3px 6px rgba(0,0,0,0.45));
+  }
+  .remote-dock {
+    position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+    height: 36px; padding: 0 18px; border-radius: 12px;
+    background: rgba(15, 30, 43, 0.56); backdrop-filter: blur(8px);
+    display: flex; align-items: center; gap: 14px;
+    border: 1px solid rgba(255,255,255,0.14);
+  }
+  .dock-i { width: 18px; height: 18px; border-radius: 5px; background: rgba(255,255,255,0.75); }
+  .dock-i.t { background: #3CDDC9; }
+  .viewport-tag {
+    position: absolute; right: 12px; top: 12px;
+    background: rgba(15,30,43,0.68); color: #B9E9E0;
+    font-family: Consolas, monospace; font-size: 11px;
+    padding: 4px 9px; border-radius: 6px;
+    border: 1px solid rgba(121,230,199,0.28);
+  }
+
+  .diag-drawer {
+    background: var(--paper);
+    border-radius: 12px;
+    padding: 13px 16px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.28);
+  }
+  .diag-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding-bottom: 6px; border-bottom: 1px solid var(--line);
+  }
+  .diag-head strong { font-size: 14.5px; color: var(--ink); }
+  .diag-head span { font-size: 12px; color: var(--teal); font-weight: 600; }
+  .diag-row {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; padding: 1.5px 0;
+  }
+  .diag-row span { color: var(--muted); }
+  .diag-row strong { color: var(--ink); font-weight: 600; font-family: Consolas, "HarmonyOS Sans SC", sans-serif; }
+  .diag-row strong.ok { color: var(--teal); }
+  .diag-foot {
+    margin-top: auto;
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--wash);
+    border-radius: 8px;
+    padding: 7px 10px;
+    line-height: 1.48;
+  }
+
+  /* Section 2: 3-tier Architecture Diagram */
+  .arch-card {
+    background: var(--paper);
+    border-radius: 18px;
+    border: 1px solid #CFDCE1;
+    padding: 20px 22px 18px;
+    box-shadow: 0 8px 24px rgba(21, 46, 53, 0.06);
+  }
+  .arch-grid {
+    display: grid;
+    grid-template-columns: 280px 30px 1fr 30px 340px;
+    align-items: stretch;
+  }
+  .tier {
+    border-radius: 14px;
+    padding: 14px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border: 1px solid var(--line);
+    background: #F9FBFC;
+  }
+  .tier.ark { background: #F2FBF8; border-color: #C7E8DF; }
+  .tier.cpp { background: #F5F8FA; border-color: #D2E0E6; }
+  .tier.rust { background: #F6F7FB; border-color: #D6DBE8; }
+  .tier-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 2px;
+  }
+  .tier-head h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--ink); }
+  .tier-tag {
+    font-size: 10.5px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+    background: var(--paper); border: 1px solid var(--line); color: var(--teal);
+    font-family: Consolas, monospace;
+  }
+  .tier.rust .tier-tag { color: #36508A; }
+  .mod-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 7px;
+  }
+  .mod {
+    background: var(--paper);
+    border: 1px solid #E3EBEE;
+    border-radius: 9px;
+    padding: 7px 9px;
+  }
+  .mod b { display: block; font-size: 12px; color: var(--ink); margin-bottom: 2px; }
+  .mod span { display: block; font-size: 11px; color: var(--muted); line-height: 1.38; }
+  .mod code { font-family: Consolas, monospace; font-size: 10.5px; color: var(--teal); }
+  .mod.opt { border-style: dashed; border-color: #9ED6C8; background: #FAFEFD; }
+  .mod.wide { grid-column: span 2; }
+  .arrow-col {
+    display: flex; align-items: center; justify-content: center;
+    color: #7D95A0; font-size: 20px; font-weight: 700;
+  }
+  .arch-legend {
+    margin-top: 12px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11.5px; color: var(--muted);
+    padding-top: 10px; border-top: 1px dashed var(--line);
+  }
+  .legend-items { display: flex; gap: 18px; }
+  .lg { display: inline-flex; align-items: center; gap: 6px; }
+  .lg i { display: inline-block; width: 14px; height: 10px; border-radius: 3px; background: #fff; border: 1px solid #CFDCE1; }
+  .lg i.dash { border-style: dashed; border-color: #72C2B1; background: #F5FCFA; }
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="board-head">
+    <div class="board-title">
+      <img src="../../../ohos/AppScope/resources/base/media/app_icon.png" alt="HMDesk">
+      <div>
+        <h1>HMDesk 1.0.2 · 加密会话视图与原生三层架构</h1>
+        <p>端到端 KX v1 加密通道 · 多路径采屏与 Surface 直渲染 · 默认启用稳定性护栏与可选性能候选开关</p>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip accent">KX v1 Fail-Closed</span>
+      <span class="chip">libentry.so 单一原生库</span>
+      <span class="chip">perf.v1 · 214 桶直方图</span>
+      <span class="chip">9 组原生测试 + Rust 单测</span>
+    </div>
+  </div>
+
+  <!-- Section 1: Encrypted session preview -->
+  <div class="sec-label">
+    <strong>远程控制加密会话布局（ControllerPanel.ets）</strong>
+    <span>窄窗时「断开」固定首行右侧，工具栏独立横向滚动；点击「详情」查看实时解码与渲染路径（表中数值为界面字段示意）</span>
+  </div>
+  <div class="session-win">
+    <div class="streambar">
+      <span class="enc-badge">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 2.8L19.5 5.8V11.2C19.5 16 16.3 19.6 12 21.2C7.7 19.6 4.5 16 4.5 11.2V5.8L12 2.8Z" stroke="#00796D" stroke-width="1.9" stroke-linejoin="round"/><rect x="8.8" y="11" width="6.4" height="4.8" rx="1.4" stroke="#00796D" stroke-width="1.8"/><path d="M10.1 11V9.4C10.1 8.35 10.95 7.5 12 7.5C13.05 7.5 13.9 8.35 13.9 9.4V11" stroke="#00796D" stroke-width="1.8"/></svg>
+        已加密
+      </span>
+      <span class="perm-badge">可操作</span>
+      <span class="peer-title">办公台式机 (Windows) · 482 910 356</span>
+      <span class="tool-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M2.5 12C4.6 8 8 6 12 6C16 6 19.4 8 21.5 12C19.4 16 16 18 12 18C8 18 4.6 16 2.5 12Z" stroke="#364F58" stroke-width="1.8"/><circle cx="12" cy="12" r="2.8" stroke="#364F58" stroke-width="1.8"/></svg>
+        仅观看
+      </span>
+      <span class="tool-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M9 4.5H7.2C5.71 4.5 4.5 5.71 4.5 7.2V18.3C4.5 19.79 5.71 21 7.2 21H16.8C18.29 21 19.5 19.79 19.5 18.3V7.2C19.5 5.71 18.29 4.5 16.8 4.5H15" stroke="#364F58" stroke-width="1.8"/><rect x="9" y="2.8" width="6" height="3.4" rx="1.4" stroke="#364F58" stroke-width="1.8"/></svg>
+        剪贴板
+      </span>
+      <span class="tool-btn">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="5.5" width="19" height="13" rx="3" stroke="#364F58" stroke-width="1.8"/><path d="M7.5 14.5H16.5" stroke="#364F58" stroke-width="1.8" stroke-linecap="round"/></svg>
+        快捷输入
+      </span>
+      <span class="tool-btn active">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="3.2" stroke="#00796D" stroke-width="1.8"/><path d="M6.2 12.6H9L10.9 8.6L13.3 15.4L15.1 12.6H17.8" stroke="#00796D" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        详情
+      </span>
+      <span class="disc-btn">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3.4V11.2" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M16.95 6.45C18.55 7.82 19.55 9.85 19.55 12.1C19.55 16.27 16.17 19.65 12 19.65C7.83 19.65 4.45 16.27 4.45 12.1C4.45 9.85 5.45 7.82 7.05 6.45" stroke="#fff" stroke-width="2" stroke-linecap="round"/></svg>
+        断开
+      </span>
+    </div>
+
+    <div class="session-stage">
+      <div class="remote-screen">
+        <div class="wave1"></div>
+        <div class="wave2"></div>
+        <div class="viewport-tag">ImageFit.Contain · 黑边点击过滤 · 等比坐标映射</div>
+        <div class="remote-app">
+          <div class="r-titlebar">
+            <span>远端工作区示意 · 1920 × 1080</span>
+            <span>● ● ●</span>
+          </div>
+          <div class="r-body">
+            <div class="r-nav">
+              <div class="on"></div><div></div><div></div><div></div><div></div>
+            </div>
+            <div class="r-cards">
+              <div class="r-card"><div class="r-bar"></div><div class="r-bar short"></div></div>
+              <div class="r-card"><div class="r-bar" style="width:70%;"></div><div class="r-bar short" style="width:45%;"></div></div>
+              <div class="r-chart">
+                <div class="r-col" style="height:36%;"></div>
+                <div class="r-col" style="height:58%;"></div>
+                <div class="r-col" style="height:48%;"></div>
+                <div class="r-col" style="height:76%;"></div>
+                <div class="r-col" style="height:64%;"></div>
+                <div class="r-col" style="height:92%;"></div>
+                <div class="r-col" style="height:80%;"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <svg class="cursor" width="22" height="26" viewBox="0 0 22 26" fill="none">
+          <path d="M2 2L19 13.2L10.6 14.9L7.4 23L2 2Z" fill="#FFFFFF" stroke="#152E35" stroke-width="1.8" stroke-linejoin="round"/>
+        </svg>
+        <div class="remote-dock">
+          <div class="dock-i t"></div><div class="dock-i"></div><div class="dock-i"></div><div class="dock-i"></div><div class="dock-i"></div>
+        </div>
+      </div>
+
+      <div class="diag-drawer">
+        <div class="diag-head">
+          <strong>连接详情（字段示意）</strong>
+          <span>↻ 刷新画面</span>
+        </div>
+        <div class="diag-row"><span>传输路径</span><strong>自建中继 (hbbs + hbbr)</strong></div>
+        <div class="diag-row"><span>安全状态</span><strong class="ok">端到端加密 · KX v1</strong></div>
+        <div class="diag-row"><span>远端分辨率</span><strong>1920 × 1080</strong></div>
+        <div class="diag-row"><span>当前解码器</span><strong>H.264 硬件 / 软解回退</strong></div>
+        <div class="diag-row"><span>渲染路径</span><strong>PixelMap / Surface 直渲染*</strong></div>
+        <div class="diag-row"><span>解码帧率 / 提交帧率</span><strong>— / — fps（以实测为准）</strong></div>
+        <div class="diag-row"><span>视频码率</span><strong>— Mbps</strong></div>
+        <div class="diag-row"><span>网络往返时延</span><strong>— ms</strong></div>
+        <div class="diag-row"><span>收帧 / 解码 / 提交 / 丢弃</span><strong>实时计数</strong></div>
+        <div class="diag-row"><span>解码错误 / 已发输入</span><strong>实时计数</strong></div>
+        <div class="diag-foot">
+          * 本图为界面字段与布局示意，不包含模拟或宣称的帧率/延迟数据。真机性能记录请见 docs/acceptance.md 与 docs/controller-acceptance.md。
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Section 2: 3-tier Architecture -->
+  <div class="sec-label">
+    <strong>三层原生架构与媒体 / 安全管线</strong>
+    <span>单一 EntryAbility + 单一 libentry.so + 统一 libvpx 1.16.0 静态库 + 纯 Rust 加密协议核心</span>
+  </div>
+  <div class="arch-card">
+    <div class="arch-grid">
+      <!-- ArkTS Tier -->
+      <div class="tier ark">
+        <div class="tier-head">
+          <h3>ArkTS / ArkUI 层</h3>
+          <span class="tier-tag">ohos/.../ets</span>
+        </div>
+        <div class="mod wide">
+          <b>统一导航壳层</b>
+          <span><code>Index.ets</code> 宽窗侧栏 / 窄窗顶栏；空闲切换、会话锁定；仅声明 <code>INTERNET</code></span>
+        </div>
+        <div class="mod wide">
+          <b>主控 · 被控 · 无人值守</b>
+          <span><code>ControllerPanel.ets</code> 等比视口与坐标映射；<code>HostPanel.ets</code> 审批与值守引导</span>
+        </div>
+        <div class="mod wide">
+          <b>共享本地存储与输入映射</b>
+          <span><code>DeskStore.ets</code>（书签 / 联系人 / 服务器 / 脱敏记录）；<code>InputMap.ets</code> 键码映射</span>
+        </div>
+      </div>
+
+      <div class="arrow-col">⇄</div>
+
+      <!-- C++ Native Tier -->
+      <div class="tier cpp">
+        <div class="tier-head">
+          <h3>C++17 N-API &amp; 媒体引擎（libentry.so）</h3>
+          <span class="tier-tag">ohos/.../cpp</span>
+        </div>
+        <div class="mod-grid">
+          <div class="mod">
+            <b>被控采屏与稳定护栏</b>
+            <span><code>capture.h</code> / <code>capture_path.h</code><br><code>pacer.h</code> 有理数节拍 · <code>rate_state.h</code></span>
+          </div>
+          <div class="mod">
+            <b>编码与看门狗</b>
+            <span><code>oh_h264_enc.h</code> + <code>enc_watchdog.h</code><br>4 路并行 NV12（<code>pixels.h</code>）· VP8</span>
+          </div>
+          <div class="mod">
+            <b>主控解码与快照池</b>
+            <span><code>oh_h264_dec.h</code>（UHD 630 适配）<br><code>frame_snapshot.h</code> 3 槽不可变快照</span>
+          </div>
+          <div class="mod">
+            <b>性能观测 &amp; 锁屏守卫</b>
+            <span><code>perf_obs.h</code> 214 桶直方图 · 无隐私字段<br><code>screen_guard.h</code> 锁屏 / 熄屏撤销</span>
+          </div>
+          <div class="mod opt">
+            <b>可选低延迟 / 直渲染</b>
+            <span><code>surface_renderer.h</code>（XComponent）<br><code>-RenderPath DecoderSurface</code> / <code>-DecLowLatency</code></span>
+          </div>
+          <div class="mod opt">
+            <b>可选采屏与流控开关</b>
+            <span><code>EncoderSurface</code> / <code>GpuBlit</code><br><code>bitrate_ctrl.h</code> · <code>idle_throttle.h</code></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="arrow-col">⇄</div>
+
+      <!-- Rust Core Tier -->
+      <div class="tier rust">
+        <div class="tier-head">
+          <h3>Rust 核心库</h3>
+          <span class="tier-tag">libhongmeng_desk.a</span>
+        </div>
+        <div class="mod wide">
+          <b>双角色互斥与 C ABI</b>
+          <span><code>ffi.rs</code> / <code>ctrl_ffi.rs</code> · <code>START_SESSION</code> 锁防止主被控并发；<code>perf.rs</code> 常量对齐</span>
+        </div>
+        <div class="mod wide">
+          <b>KX v1 加密与 Fail-Closed</b>
+          <span><code>crypto.rs</code> Ed25519 + SalsaBox + XSalsa20-Poly1305；拒连无明文降级</span>
+        </div>
+        <div class="mod wide">
+          <b>RustDesk 1.5.5 协议与值守</b>
+          <span><code>protocol.rs</code> / <code>transport.rs</code> / <code>unattended.rs</code><br><code>Zeroizing</code> 清零 · 受限 <code>ruzstd</code>（128 KiB 窗 / 8 KiB）</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="arch-legend">
+      <div class="legend-items">
+        <span class="lg"><i></i>默认构建已启用模块</span>
+        <span class="lg"><i class="dash"></i>通过 <code>tools/Build-App.ps1</code> 开关按需启用的候选优化路径</span>
+      </div>
+      <span>统一构建产物：<code>HMDesk-1.0.2-api23-x86_64-*.hap</code>（单一 <code>libentry.so</code> + <code>libvpx.a</code>）</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

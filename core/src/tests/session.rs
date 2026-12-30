@@ -170,7 +170,166 @@ fn host_perf_snapshot_v1_validates_abi_and_counts_post_write() {
     h.capture_started();
     assert!(h.submit(Codec::Vp8, &[1, 2, 3], 1, true));
     assert_eq!(h.lock().perf.tx_admitted, 1);
+    assert_eq!(h.lock().perf.tx_attempts, 0);
     assert_eq!(h.lock().perf.tx_ok, 0); // still queued, not written yet
+}
+
+#[test]
+fn mock_sink_tracks_tx_attempts_ok_write_error_and_unauthorized_tx() {
+    use crate::{
+        host::Frame,
+        protocol::{verify_and_write_video, VideoFrameSink},
+        wire::message::message::Union as Body,
+    };
+    use std::io;
+
+    struct MockVideoSink {
+        encrypted: bool,
+        fail_write: bool,
+        written: Vec<Vec<u8>>,
+    }
+
+    impl VideoFrameSink for MockVideoSink {
+        fn is_encrypted(&self) -> bool {
+            self.encrypted
+        }
+
+        fn write_body(&mut self, body: Body) -> io::Result<()> {
+            if self.fail_write {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "mock write fail"));
+            }
+            if let Body::VideoFrame(vf) = body {
+                if let Some(h) = vf.h264s().frames.first() {
+                    self.written.push(h.data.to_vec());
+                } else if let Some(v) = vf.vp8s().frames.first() {
+                    self.written.push(v.data.to_vec());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // 1. Positive unauthorized_tx case: unapproved host rejects submit_tagged with zero output.
+    let h_unauth = host(true);
+    let epoch0 = h_unauth.lock().perf.epoch;
+    assert!(!h_unauth.submit_tagged(Codec::H264, b"CARD-UNAUTH", 1, true, 1, epoch0));
+    assert_eq!(h_unauth.lock().perf.unauthorized_tx, 1);
+    assert_eq!(h_unauth.lock().perf.tx_admitted, 0);
+
+    // 2. Authorized encrypted session: write failure increments tx_attempts & write_error, NOT tx_ok.
+    let h = host(true);
+    h.set_capture_gen(7);
+    {
+        let mut s = h.lock();
+        s.transition(Phase::Pending);
+        s.codec = Codec::H264;
+        s.encrypted = true;
+    }
+    assert!(h.approve());
+    h.capture_started();
+    let e1 = h.lock().perf.epoch;
+
+    // Stale epoch rejected before queueing and counted as unauthorized_tx.
+    assert!(!h.submit_tagged(Codec::H264, b"CARD-STALE-E0", 1, true, 7, epoch0));
+    assert_eq!(h.lock().perf.unauthorized_tx, 1);
+    // Stale capture_gen rejected before queueing and counted as unauthorized_tx.
+    assert!(!h.submit_tagged(Codec::H264, b"CARD-STALE-G6", 1, true, 6, e1));
+    assert_eq!(h.lock().perf.unauthorized_tx, 2);
+
+    // Valid frame admitted, then write fails.
+    assert!(h.submit_tagged(Codec::H264, b"CARD-FAIL-WRITE", 2, true, 7, e1));
+    let queued = h.lock().frames.pop_front().unwrap();
+    let mut failing_sink = MockVideoSink {
+        encrypted: true,
+        fail_write: true,
+        written: Vec::new(),
+    };
+    let err = verify_and_write_video(&h, &mut failing_sink, Codec::H264, queued).unwrap_err();
+    assert_eq!(err, Failure::Disconnected);
+    assert_eq!(h.lock().perf.tx_admitted, 1);
+    assert_eq!(h.lock().perf.tx_attempts, 1);
+    assert_eq!(h.lock().perf.write_error, 1);
+    assert_eq!(h.lock().perf.tx_ok, 0);
+    assert!(failing_sink.written.is_empty());
+
+    // 3. Pre-write gate rejects missing cipher on encrypted session with zero bytes written.
+    assert!(h.submit_tagged(Codec::H264, b"CARD-NOCIPHER", 3, true, 7, e1));
+    let queued_no_cipher = h.lock().frames.pop_front().unwrap();
+    let mut plain_sink = MockVideoSink {
+        encrypted: false,
+        fail_write: false,
+        written: Vec::new(),
+    };
+    assert_eq!(
+        verify_and_write_video(&h, &mut plain_sink, Codec::H264, queued_no_cipher),
+        Ok(false)
+    );
+    assert!(plain_sink.written.is_empty());
+    assert_eq!(h.lock().perf.unauthorized_tx, 3);
+    assert_eq!(h.lock().perf.tx_ok, 0);
+
+    // 4. Pre-write gate rejects a frame whose epoch became stale after enqueue.
+    let stale_frame = Frame {
+        data: Bytes::from_static(b"CARD-QUEUED-OLD-EPOCH"),
+        key: true,
+        pts: 4,
+        enqueued_at: Instant::now(),
+        capture_gen: 7,
+        epoch: e1,
+    };
+    let _e2 = h.lock().advance_epoch();
+    let mut ok_sink = MockVideoSink {
+        encrypted: true,
+        fail_write: false,
+        written: Vec::new(),
+    };
+    assert_eq!(
+        verify_and_write_video(&h, &mut ok_sink, Codec::H264, stale_frame),
+        Ok(false)
+    );
+    assert!(ok_sink.written.is_empty());
+    assert_eq!(h.lock().perf.unauthorized_tx, 4);
+    assert_eq!(h.lock().perf.tx_ok, 0);
+
+    // 5. Authorized write succeeds with exact numbered card bytes.
+    let e2 = h.lock().perf.epoch;
+    let before_unauth = h.lock().perf.unauthorized_tx;
+    assert!(h.submit_tagged(Codec::H264, b"CARD-G7-E2-OK", 5, true, 7, e2));
+    let good_frame = h.lock().frames.pop_front().unwrap();
+    assert_eq!(
+        verify_and_write_video(&h, &mut ok_sink, Codec::H264, good_frame),
+        Ok(true)
+    );
+    assert_eq!(ok_sink.written, vec![b"CARD-G7-E2-OK".to_vec()]);
+    assert_eq!(h.lock().perf.tx_attempts, 2);
+    assert_eq!(h.lock().perf.tx_ok, 1);
+    assert_eq!(h.lock().perf.tx_bytes, b"CARD-G7-E2-OK".len() as u64);
+    assert_eq!(h.lock().perf.unauthorized_tx, before_unauth);
+}
+
+#[test]
+fn host_auth_snapshot_v1_reports_policy_and_epoch_accurately() {
+    use crate::{
+        ffi::{hm_auth_snapshot, HostAuthSnapshotV1},
+        perf::PERF_SNAPSHOT_VERSION,
+    };
+    let mut bad = HostAuthSnapshotV1 {
+        version: 99,
+        struct_size: std::mem::size_of::<HostAuthSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(!unsafe { hm_auth_snapshot(&mut bad) });
+    assert!(!unsafe { hm_auth_snapshot(std::ptr::null_mut()) });
+    bad.version = PERF_SNAPSHOT_VERSION;
+    bad.struct_size = 8;
+    assert!(!unsafe { hm_auth_snapshot(&mut bad) });
+
+    let mut ok = HostAuthSnapshotV1 {
+        version: PERF_SNAPSHOT_VERSION,
+        struct_size: std::mem::size_of::<HostAuthSnapshotV1>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { hm_auth_snapshot(&mut ok) });
 }
 
 #[test]

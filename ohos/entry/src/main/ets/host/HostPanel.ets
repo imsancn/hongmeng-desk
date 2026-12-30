@@ -68,6 +68,8 @@ export struct HostPanel {
       this.profile = new ServerProfile(this.request.server || this.servers[0])
       if (this.request.server || (this.unattended && this.servers.length > 0)) {
         this.setMode(Method.Relay)
+      } else if (this.unattended) {
+        this.setMode(Method.Pinned)
       }
       if (this.unattended && this.request.contact) {
         this.targetId = this.request.contact.id

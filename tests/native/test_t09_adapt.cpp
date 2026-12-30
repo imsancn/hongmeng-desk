@@ -2,6 +2,7 @@
 // Native unit tests for T09a (BitrateCtrl) and T09b (IdleThrottle).
 #include "../../ohos/entry/src/main/cpp/host/bitrate_ctrl.h"
 #include "../../ohos/entry/src/main/cpp/host/idle_throttle.h"
+#include "../../ohos/entry/src/main/cpp/host/pacer.h"
 #include <cassert>
 #include <cstdint>
 #include <vector>
@@ -174,6 +175,37 @@ int main() {
         assert(it.sampleMappedFrame(buf.data(), w, h, stride, 12000));
         assert(it.targetFps(12000, 60) == 60);
         assert(it.lastReason() == ActivityReason::PixelChange);
+    }
+
+    // 8. R5: Authorized valid input wakes deep idle immediately and resets RationalPacer.
+    {
+        IdleThrottle it;
+        it.reset(true, 1000);
+        display_surface::RationalPacer pacer(60);
+        pacer.onConsumed(1000LL * 1000000LL);
+        // Enter 2 fps deep idle after 10 s without changes.
+        assert(it.currentTier(11000) == IdleTier::DeepIdle2Fps);
+        assert(it.targetFps(11000, 60) == 2);
+        pacer.setFps(2);
+        pacer.onConsumed(11000LL * 1000000LL);
+        // Next frame at +1 ms is NOT due under 2 fps pacer.
+        assert(!pacer.isDue(11001LL * 1000000LL));
+
+        const uint64_t wakesBefore = it.wakeCount();
+        // Unauthorized or invalid input must NOT wake or change state.
+        assert(!it.onAuthorizedInput(11001, false, true));
+        assert(!it.onAuthorizedInput(11001, true, false));
+        assert(it.currentTier(11001) == IdleTier::DeepIdle2Fps);
+        assert(it.wakeCount() == wakesBefore);
+
+        // Authorized valid input wakes immediately to 60 fps and resets pacer so +1 ms is due.
+        assert(it.onAuthorizedInput(11001, true, true));
+        assert(it.currentTier(11001) == IdleTier::Active);
+        assert(it.targetFps(11001, 60) == 60);
+        assert(it.lastReason() == ActivityReason::Input);
+        assert(it.wakeCount() == wakesBefore + 1);
+        pacer.setFps(60);
+        assert(pacer.isDue(11002LL * 1000000LL));
     }
 
     return 0;

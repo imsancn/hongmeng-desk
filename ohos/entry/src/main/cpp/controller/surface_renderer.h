@@ -30,6 +30,127 @@ inline constexpr int kRenderPathPixelMap = 0;
 inline constexpr int kRenderPathDecoderSurface = 1;
 inline constexpr int32_t kMaxSurfaceDim = 16384;
 
+enum class RenderFallbackReason : int {
+    None = 0,
+    AttachFailed = 1,
+    DecoderOpenFailed = 2,
+    RuntimeError = 3,
+    SurfaceDetached = 4,
+    Vp8Forced = 5,
+    InvalidRequested = 6,
+};
+
+inline const char* renderPathName(int path) {
+    return (path == kRenderPathDecoderSurface) ? "decoder_surface" : "pixelmap";
+}
+
+inline const char* renderFallbackReasonName(RenderFallbackReason reason) {
+    switch (reason) {
+    case RenderFallbackReason::None:
+        return "none";
+    case RenderFallbackReason::AttachFailed:
+        return "attach_failed";
+    case RenderFallbackReason::DecoderOpenFailed:
+        return "decoder_open_failed";
+    case RenderFallbackReason::RuntimeError:
+        return "runtime_error";
+    case RenderFallbackReason::SurfaceDetached:
+        return "surface_detached";
+    case RenderFallbackReason::Vp8Forced:
+        return "vp8_forced";
+    case RenderFallbackReason::InvalidRequested:
+        return "invalid_requested";
+    default:
+        return "unknown";
+    }
+}
+
+// Tracks requested vs active render path and fallback reason without losing `requested`
+// when a candidate falls back to PixelMap.
+class RenderPathState {
+  public:
+    struct Snapshot {
+        int requested = kRenderPathPixelMap;
+        int active = kRenderPathPixelMap;
+        RenderFallbackReason fallback = RenderFallbackReason::None;
+    };
+
+    explicit RenderPathState(int initialRequested = HMDESK_RENDER_PATH) { reset(initialRequested); }
+
+    void reset(int requestedRaw) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (requestedRaw == kRenderPathPixelMap || requestedRaw == kRenderPathDecoderSurface) {
+            requested_ = requestedRaw;
+            fallback_ = RenderFallbackReason::None;
+        } else {
+            requested_ = kRenderPathPixelMap;
+            fallback_ = RenderFallbackReason::InvalidRequested;
+        }
+        active_ = kRenderPathPixelMap;
+    }
+
+    bool setRequested(int requestedRaw) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (requestedRaw != kRenderPathPixelMap && requestedRaw != kRenderPathDecoderSurface) {
+            fallback_ = RenderFallbackReason::InvalidRequested;
+            return false;
+        }
+        requested_ = requestedRaw;
+        if (requested_ == kRenderPathPixelMap) {
+            active_ = kRenderPathPixelMap;
+        }
+        fallback_ = RenderFallbackReason::None;
+        return true;
+    }
+
+    void activateSurface() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (requested_ == kRenderPathDecoderSurface) {
+            active_ = kRenderPathDecoderSurface;
+            fallback_ = RenderFallbackReason::None;
+        }
+    }
+
+    void fallbackToPixelMap(RenderFallbackReason reason) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        active_ = kRenderPathPixelMap;
+        if (fallback_ == RenderFallbackReason::None) {
+            fallback_ = reason;
+        }
+    }
+
+    void deactivateToPixelMap() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        active_ = kRenderPathPixelMap;
+    }
+
+    Snapshot snapshot() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return Snapshot{requested_, active_, fallback_};
+    }
+
+    int requested() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return requested_;
+    }
+
+    int active() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return active_;
+    }
+
+    RenderFallbackReason fallback() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return fallback_;
+    }
+
+  private:
+    mutable std::mutex mtx_;
+    int requested_ = kRenderPathPixelMap;
+    int active_ = kRenderPathPixelMap;
+    RenderFallbackReason fallback_ = RenderFallbackReason::None;
+};
+
 struct ContentRect {
     double x = 0.0;
     double y = 0.0;

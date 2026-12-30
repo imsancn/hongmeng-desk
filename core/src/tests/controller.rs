@@ -616,6 +616,7 @@ fn controller_video_queue_fast_forwards_on_keyframe_and_wakes_waiter() {
     // Unit-check soft-cap refresh and keyframe fast-forward directly under lock.
     {
         let mut st = ctrl.lock();
+        st.queue_cfg = Default::default();
         st.video_queue.clear();
         st.outgoing.clear();
         st.need_keyframe = false;
@@ -706,6 +707,7 @@ fn controller_perf_snapshot_v1_validates_abi_and_tracks_queue() {
     h.capture_started();
     {
         let mut st = ctrl.lock();
+        st.queue_cfg = Default::default();
         st.video_queue.clear();
         st.perf = Default::default();
         st.need_keyframe = true;
@@ -1163,4 +1165,14 @@ fn enqueue_after_bool_refresh_cooldown_retry_and_cancel() {
     assert!(!st.refresh_pending);
     assert!(st.refresh_retry_due_at.is_none());
     assert!(!st.poll_refresh_retry_at(t0 + Duration::from_millis(2000)));
+}
+
+#[test]
+fn queue_age_build_defaults_match_cargo_feature() {
+    use crate::controller::QueueAgeConfig;
+    assert!(!QueueAgeConfig::default().enabled);
+    assert_eq!(
+        QueueAgeConfig::from_build_defaults().enabled,
+        cfg!(feature = "queue-age-policy")
+    );
 }

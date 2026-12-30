@@ -78,7 +78,9 @@ export interface CtrlStatus {
   decSkipped: number
   decOverwritten: number
   uiSubmitted: number
+  requestedRenderPath: number
   renderPath: number
+  renderFallback: number
   lowLatency: number
   streamW: number
   streamH: number

@@ -195,5 +195,206 @@ int main() {
         assert(gate.totalDropped() == 9);
     }
 
+    // 7. R1: Unified requireEncrypted policy (trusted LAN unattended vs encrypted attended/unattended).
+    {
+        AuthGateState gate;
+        gate.resetSession(20, 1);
+
+        AuthGateState::GateInput in{};
+        in.pktCaptureGen = 20;
+        in.pktSendEpoch = 1;
+        in.liveSendEpoch = 1;
+        in.started = true;
+        in.discard = false;
+        in.phaseAuthorized = true;
+        in.isKey = true;
+        in.isIndependentlyDecodable = true;
+
+        // Attended encrypted mode without encryption must be dropped.
+        in.unattended = false;
+        in.requireEncrypted = true;
+        in.encryptedOk = false;
+        assert(gate.evaluate(in) == AuthGateState::GateResult::DropUnauth);
+
+        // Trusted LAN unattended (requireEncrypted=false, encryptedOk=false, leaseOk=true) is allowed
+        // without forging encryptedOk.
+        in.unattended = true;
+        in.requireEncrypted = false;
+        in.encryptedOk = false;
+        in.leaseOk = true;
+        assert(gate.evaluate(in) == AuthGateState::GateResult::Allow);
+
+        // Trusted LAN unattended with expired/inactive lease must still be dropped.
+        in.leaseOk = false;
+        assert(gate.evaluate(in) == AuthGateState::GateResult::DropUnauth);
+
+        // Encrypted unattended requires both leaseOk and encryptedOk.
+        in.requireEncrypted = true;
+        in.leaseOk = true;
+        in.encryptedOk = false;
+        assert(gate.evaluate(in) == AuthGateState::GateResult::DropUnauth);
+        in.encryptedOk = true;
+        assert(gate.evaluate(in) == AuthGateState::GateResult::Allow);
+    }
+
+    // 8. R2: InFlightTagTracker preserves immutable input provenance and drops unattributable late outputs.
+    {
+        InFlightTagTracker tracker;
+        AuthGateState gate;
+        gate.resetSession(30, 1);
+
+        tracker.recordInput(1000, 30, 1);
+        tracker.recordInput(2000, 30, 1);
+        tracker.recordInput(3000, 30, 1);
+        assert(tracker.size() == 3);
+        assert(tracker.cancelInput(3000));
+        assert(tracker.size() == 2);
+
+        // Epoch advances to 2 while epoch-1 buffers are still in flight.
+        gate.onEpochChange(2);
+        tracker.recordInput(4000, 30, 2);
+
+        // Delayed output from epoch 1 keeps immutable (30, 1) and is rejected by AuthGateState.
+        uint64_t outGen = 0;
+        uint32_t outEpoch = 0;
+        assert(tracker.consumeOutput(1000, outGen, outEpoch));
+        assert(outGen == 30 && outEpoch == 1);
+        AuthGateState::GateInput lateIn{};
+        lateIn.pktCaptureGen = outGen;
+        lateIn.pktSendEpoch = outEpoch;
+        lateIn.liveSendEpoch = 2;
+        lateIn.started = true;
+        lateIn.phaseAuthorized = true;
+        lateIn.requireEncrypted = true;
+        lateIn.encryptedOk = true;
+        lateIn.isKey = true;
+        lateIn.isIndependentlyDecodable = true;
+        assert(gate.evaluate(lateIn) == AuthGateState::GateResult::DropStaleEpoch);
+
+        // Flush/clear drops remaining tags so late outputs fail lookup and are dropped.
+        tracker.clear();
+        assert(tracker.size() == 0);
+        assert(!tracker.consumeOutput(2000, outGen, outEpoch));
+        assert(tracker.unmatchedCount() == 1);
+
+        // Fresh post-barrier input carries (30, 2) and opens the gate.
+        tracker.recordInput(5000, 30, 2);
+        assert(tracker.consumeOutput(5000, outGen, outEpoch));
+        assert(outGen == 30 && outEpoch == 2);
+        auto freshIn = lateIn;
+        freshIn.pktCaptureGen = outGen;
+        freshIn.pktSendEpoch = outEpoch;
+        assert(gate.evaluate(freshIn) == AuthGateState::GateResult::Allow);
+    }
+
+    // 9. P1: SurfaceEpochBarrier halts output during flush and permanently after flush failure.
+    {
+        SurfaceEpochBarrier barrier;
+        barrier.reset(40, 1);
+        assert(barrier.state() == SurfaceEpochBarrier::State::WaitingKey);
+        assert(barrier.activeCaptureGen() == 40 && barrier.activeSendEpoch() == 1);
+
+        uint64_t outGen = 0;
+        uint32_t outEpoch = 0;
+        uint32_t csdEpoch = 0;
+
+        // WaitingKey rejects non-keyframe, accepts CSD and full keyframe -> Open.
+        assert(!barrier.evaluateOutput(false, outGen, outEpoch));
+        assert(barrier.droppedWaitKeyCount() == 1);
+        assert(barrier.acceptsCsd(csdEpoch) && csdEpoch == 1);
+        assert(barrier.evaluateOutput(true, outGen, outEpoch));
+        assert(outGen == 40 && outEpoch == 1);
+        assert(barrier.state() == SurfaceEpochBarrier::State::Open);
+        assert(barrier.evaluateOutput(false, outGen, outEpoch));
+
+        // beginFlush halts all output and CSD immediately.
+        barrier.beginFlush();
+        assert(barrier.isHalted() && !barrier.isFailed());
+        assert(!barrier.acceptsCsd(csdEpoch));
+        assert(!barrier.evaluateOutput(false, outGen, outEpoch));
+        assert(!barrier.evaluateOutput(true, outGen, outEpoch));
+        assert(barrier.droppedBarrierCount() == 2);
+
+        // markFailed permanently halts delivery even for full keyframes until rebuild reset().
+        barrier.markFailed();
+        assert(barrier.isHalted() && barrier.isFailed());
+        assert(!barrier.acceptsCsd(csdEpoch));
+        assert(!barrier.evaluateOutput(true, outGen, outEpoch));
+        assert(!barrier.evaluateOutput(false, outGen, outEpoch));
+        assert(barrier.droppedBarrierCount() == 4);
+
+        // Rebuild resets barrier cleanly to WaitingKey for new epoch 2.
+        barrier.reset(40, 2);
+        assert(!barrier.isHalted() && !barrier.isFailed());
+        assert(barrier.state() == SurfaceEpochBarrier::State::WaitingKey);
+        assert(!barrier.evaluateOutput(false, outGen, outEpoch));
+        assert(barrier.evaluateOutput(true, outGen, outEpoch));
+        assert(outGen == 40 && outEpoch == 2);
+        assert(barrier.state() == SurfaceEpochBarrier::State::Open);
+
+        // Successful flush advances atomically to epoch 3 in WaitingKey.
+        barrier.beginFlush();
+        barrier.completeFlush(40, 3);
+        assert(barrier.state() == SurfaceEpochBarrier::State::WaitingKey);
+        assert(barrier.activeSendEpoch() == 3);
+        assert(!barrier.evaluateOutput(false, outGen, outEpoch));
+        assert(barrier.acceptsCsd(csdEpoch) && csdEpoch == 3);
+        assert(barrier.evaluateOutput(true, outGen, outEpoch));
+        assert(outGen == 40 && outEpoch == 3);
+        assert(barrier.state() == SurfaceEpochBarrier::State::Open);
+    }
+
+    // 10. P1: GPU-blit detach/reattach teardown safety decisions prevent premature window destroy.
+    {
+        assert(decideGpuBlitAfterDetach(kGpuBlitSwapOk) ==
+               GpuBlitDetachDecision::SafeToCloseAndRebuild);
+        assert(decideGpuBlitAfterDetach(kGpuBlitSwapTimeout) ==
+               GpuBlitDetachDecision::DeferCloseUntilGpuJoin);
+        assert(decideGpuBlitAfterDetach(kGpuBlitSwapWorkerStopped) ==
+               GpuBlitDetachDecision::DeferCloseUntilGpuJoin);
+        assert(decideGpuBlitAfterDetach(kGpuBlitSwapEglFailed) ==
+               GpuBlitDetachDecision::DeferCloseUntilGpuJoin);
+        assert(decideGpuBlitAfterDetach(-999) ==
+               GpuBlitDetachDecision::DeferCloseUntilGpuJoin);
+
+        assert(decideGpuBlitAfterReattach(kGpuBlitSwapOk) ==
+               GpuBlitReattachDecision::RebuildSucceeded);
+        assert(decideGpuBlitAfterReattach(kGpuBlitSwapEglFailed) ==
+               GpuBlitReattachDecision::SafeToCloseNowAndFail);
+        assert(decideGpuBlitAfterReattach(kGpuBlitSwapTimeout) ==
+               GpuBlitReattachDecision::DeferCloseUntilGpuJoinAndFail);
+        assert(decideGpuBlitAfterReattach(kGpuBlitSwapWorkerStopped) ==
+               GpuBlitReattachDecision::DeferCloseUntilGpuJoinAndFail);
+        assert(decideGpuBlitAfterReattach(-999) ==
+               GpuBlitReattachDecision::DeferCloseUntilGpuJoinAndFail);
+
+        // Simulated teardown ordering: detach/reattach timeout must close encoder ONLY after GPU join.
+        for (int failRc : {kGpuBlitSwapTimeout, kGpuBlitSwapWorkerStopped}) {
+            bool gpuJoined = false;
+            bool encClosed = false;
+            if (decideGpuBlitAfterDetach(failRc) == GpuBlitDetachDecision::SafeToCloseAndRebuild) {
+                encClosed = true;
+            }
+            assert(!encClosed);
+            gpuJoined = true;
+            assert(gpuJoined);
+            encClosed = true;
+            assert(encClosed);
+        }
+        {
+            bool gpuJoined = false;
+            bool encClosed = false;
+            const auto d = decideGpuBlitAfterReattach(kGpuBlitSwapTimeout);
+            if (d == GpuBlitReattachDecision::SafeToCloseNowAndFail) {
+                encClosed = true;
+            }
+            assert(!encClosed);
+            gpuJoined = true;
+            assert(gpuJoined);
+            encClosed = true;
+            assert(encClosed);
+        }
+    }
+
     return 0;
 }

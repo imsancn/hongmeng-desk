@@ -68,8 +68,12 @@ fn crypto_ed25519_id_pk_salsabox_and_password_auth() {
 }
 
 #[cfg(all(feature = "host", feature = "controller"))]
+pub(crate) static FFI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(all(feature = "host", feature = "controller"))]
 #[test]
 fn unified_ffi_prevents_concurrent_roles_and_releases_cleanly() {
+    let _guard = FFI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = probe.local_addr().unwrap().port();
     assert!(port >= 1024);

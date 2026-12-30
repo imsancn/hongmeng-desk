@@ -70,6 +70,15 @@ class IdleThrottle {
         wakeCount_.fetch_add(1);
     }
 
+    // Wakes idle throttling strictly for authorized, valid, effective input events.
+    // Unauthorized or invalid events leave throttle state completely untouched.
+    bool onAuthorizedInput(int64_t nowMs, bool authorized, bool validEvent) {
+        if (!enabled_.load() || !authorized || !validEvent)
+            return false;
+        onActivity(nowMs, ActivityReason::Input);
+        return true;
+    }
+
     // Sparse row-hash over an ALREADY-mapped CPU frame (16 rows x 32 pixels).
     // Never performs GPU readback or maps buffers itself.
     static uint64_t sparseRowHash(const uint8_t* data, int w, int h, size_t strideBytes) {

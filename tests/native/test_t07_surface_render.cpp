@@ -240,5 +240,41 @@ int main() {
         assert(eosSeen == 1);
     }
 
+    // 5. R4: RenderPathState preserves requested path across fallbacks and deactivation.
+    {
+        RenderPathState rp(kRenderPathPixelMap);
+        assert(rp.requested() == kRenderPathPixelMap);
+        assert(rp.active() == kRenderPathPixelMap);
+        assert(rp.fallback() == RenderFallbackReason::None);
+
+        assert(!rp.setRequested(99));
+        assert(rp.fallback() == RenderFallbackReason::InvalidRequested);
+
+        assert(rp.setRequested(kRenderPathDecoderSurface));
+        assert(rp.requested() == kRenderPathDecoderSurface);
+        assert(rp.active() == kRenderPathPixelMap);
+        assert(rp.fallback() == RenderFallbackReason::None);
+
+        rp.activateSurface();
+        assert(rp.requested() == kRenderPathDecoderSurface);
+        assert(rp.active() == kRenderPathDecoderSurface);
+
+        // Open/runtime fallback switches active to PixelMap while preserving requested=DecoderSurface.
+        rp.fallbackToPixelMap(RenderFallbackReason::DecoderOpenFailed);
+        assert(rp.requested() == kRenderPathDecoderSurface);
+        assert(rp.active() == kRenderPathPixelMap);
+        assert(rp.fallback() == RenderFallbackReason::DecoderOpenFailed);
+
+        // Subsequent fallback reason does not overwrite the root cause.
+        rp.fallbackToPixelMap(RenderFallbackReason::SurfaceDetached);
+        assert(rp.fallback() == RenderFallbackReason::DecoderOpenFailed);
+
+        // Reset restores clean requested state.
+        rp.reset(kRenderPathDecoderSurface);
+        assert(rp.requested() == kRenderPathDecoderSurface);
+        assert(rp.active() == kRenderPathPixelMap);
+        assert(rp.fallback() == RenderFallbackReason::None);
+    }
+
     return 0;
 }

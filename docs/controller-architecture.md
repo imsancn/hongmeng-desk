@@ -18,9 +18,12 @@
 | [InputMap.ets](../ohos/entry/src/main/ets/controller/InputMap.ets) | OpenHarmony API 23 键码、修饰键与鼠标按钮到 RustDesk 1.5.5 枚举映射 |
 | [EntryAbility.ets](../ohos/entry/src/main/ets/entryability/EntryAbility.ets) | 窗口销毁/应用退出时断开会话并释放解码线程 |
 | [entry.cpp](../ohos/entry/src/main/cpp/entry.cpp)、[controller_napi.cpp](../ohos/entry/src/main/cpp/controller/controller_napi.cpp) 与 [ctrl.h](../ohos/entry/src/main/cpp/controller/ctrl.h) | 统一 `libentry.so` 的 `controller` N-API 绑定、解码线程、帧缓冲发布与资源回收 |
-| [oh_h264_dec.h](../ohos/entry/src/main/cpp/controller/oh_h264_dec.h) 与 [yuv_rgba.h](../ohos/entry/src/main/cpp/controller/yuv_rgba.h) | 动态 `OH_AVCodec` H.264 硬/软解、自动回退、UHD 630 兼容性处理及 YUV→RGBA 转换 |
+| [oh_h264_dec.h](../ohos/entry/src/main/cpp/controller/oh_h264_dec.h)、[yuv_rgba.h](../ohos/entry/src/main/cpp/controller/yuv_rgba.h) | 动态 `OH_AVCodec` H.264 硬/软解、自动回退、UHD 630 兼容性处理及 YUV→RGBA 转换 |
+| [frame_snapshot.h](../ohos/entry/src/main/cpp/controller/frame_snapshot.h)、[surface_renderer.h](../ohos/entry/src/main/cpp/controller/surface_renderer.h) | 有界 3 槽不可变帧快照池；可选 `XComponent` Surface 直渲染与共享视口矩形计算 |
+| [perf_obs.h](../ohos/entry/src/main/cpp/shared/perf_obs.h) 和 [perf.rs](../core/src/perf.rs) | `perf.v1` 214 有限桶 + 1 溢出桶零隐私性能直方图与双端 ABI 常量 |
 | [controller.rs](../core/src/controller.rs) 与 [ctrl_ffi.rs](../core/src/ctrl_ffi.rs) | 三种连接模式、KX v1 握手、单通道分帧、双向剪贴板、权限同步、RTT 探测与 C ABI |
 | [transport.rs](../core/src/transport.rs) | 主被控共用的分帧通道、受限 `ruzstd` 文本解码、端点校验与 UUID v4 生成 |
+| [tests/native/](../tests/native/) | 主控侧帧快照（`test_t04_snapshot.cpp`）、Surface 渲染（`test_t07_surface_render.cpp`）与跨进程桥接测试 |
 
 ## 三种连接模式与安全边界
 

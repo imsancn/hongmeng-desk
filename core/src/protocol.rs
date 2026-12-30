@@ -2,11 +2,12 @@
 use crate::{
     crypto,
     host::{Codec, Failure, Frame, Host, Phase, Restriction, State},
-    transport::{self, Channel, IN_LIMIT, VERSION},
+    transport::{self, Channel, ChannelWriter, IN_LIMIT, VERSION},
     wire::message::{self as m, message::Union as Body, permission_info::Permission, Message},
 };
 use bytes::Bytes;
 use std::{
+    io,
     net::{Shutdown, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -16,6 +17,97 @@ use std::{
     time::{Duration, Instant},
 };
 use zeroize::{Zeroize, Zeroizing};
+
+pub(crate) trait VideoFrameSink {
+    fn is_encrypted(&self) -> bool;
+    fn write_body(&mut self, body: Body) -> io::Result<()>;
+}
+
+impl VideoFrameSink for ChannelWriter {
+    fn is_encrypted(&self) -> bool {
+        ChannelWriter::is_encrypted(self)
+    }
+
+    fn write_body(&mut self, body: Body) -> io::Result<()> {
+        self.write(body)
+    }
+}
+
+/// Re-verifies authorization, lease, encryption, capture generation, and epoch
+/// immediately before writing a queued video frame to the transport sink.
+/// Never holds the host state lock across I/O.
+pub(crate) fn verify_and_write_video<S: VideoFrameSink>(
+    host: &Host,
+    sink: &mut S,
+    codec: Codec,
+    frame: Frame,
+) -> Result<bool, Failure> {
+    let (frame_epoch, bytes, q_us) = {
+        let mut s = host.lock();
+        if s.terminal() {
+            return Err(Failure::None);
+        }
+        if s.lease
+            .as_ref()
+            .is_some_and(|a| a.started() && a.remaining().is_zero())
+        {
+            return Err(Failure::LeaseExpired);
+        }
+        if s.remaining().is_zero() {
+            return Err(Failure::Expired);
+        }
+        let req_enc = host.require_encrypted(&s);
+        let enc_ok = !req_enc || (s.encrypted && sink.is_encrypted());
+        let lease_ok = s.lease.is_none() || (s.lease_active() && !s.peer_id.is_empty());
+        let gen_ok = s.capture_gen == 0
+            || (frame.capture_gen != 0 && frame.capture_gen == s.capture_gen);
+        let epoch_ok = frame.epoch != 0 && frame.epoch == s.perf.epoch;
+        if s.phase != Phase::Sharing || !s.os_capture || !lease_ok || !enc_ok || !gen_ok || !epoch_ok
+        {
+            s.perf.unauthorized_tx = s.perf.unauthorized_tx.saturating_add(1);
+            s.perf.tx_rejected = s.perf.tx_rejected.saturating_add(1);
+            return Ok(false);
+        }
+        s.perf.tx_attempts = s.perf.tx_attempts.saturating_add(1);
+        (
+            frame.epoch,
+            frame.data.len() as u64,
+            frame.enqueued_at.elapsed().as_micros() as u64,
+        )
+    };
+    host.check()?;
+    let w_start = Instant::now();
+    if let Err(e) = sink.write_body(video(frame, codec)) {
+        let mut s = host.lock();
+        s.perf.write_error = s.perf.write_error.saturating_add(1);
+        return Err(e.into());
+    }
+    let w_us = w_start.elapsed().as_micros() as u64;
+    let (tx_ok, still_sharing) = {
+        let mut s = host.lock();
+        if s.sent == 0 {
+            if let Some(a) = s.lease.as_mut() {
+                a.sessions = a.sessions.saturating_add(1);
+                a.last_issue = Failure::None;
+            }
+        }
+        s.sent += 1;
+        s.bytes += bytes;
+        s.perf.tx_ok = s.perf.tx_ok.saturating_add(1);
+        s.perf.tx_bytes = s.perf.tx_bytes.saturating_add(bytes);
+        s.perf.tx_queue_hist.record(q_us);
+        s.perf.write_hist.record(w_us);
+        (
+            s.perf.tx_ok,
+            s.phase == Phase::Sharing && !s.remaining().is_zero(),
+        )
+    };
+    #[cfg(feature = "host")]
+    crate::ffi::notify_tx_written(frame_epoch, tx_ok, bytes);
+    #[cfg(not(feature = "host"))]
+    let _ = (frame_epoch, tx_ok);
+    Ok(still_sharing)
+}
 
 fn handshake(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
     let (public, private) = crypto::x25519_keypair()?;
@@ -242,7 +334,7 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
             }
             s.password.zeroize();
             s.codec = codec;
-            s.perf.epoch = s.perf.epoch.wrapping_add(1).max(1);
+            s.advance_epoch();
             if let Some(options) = login.option.as_ref() {
                 peer_options(&mut s, options);
             }
@@ -253,8 +345,8 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
                 s.peer.push_str("  ·  ");
                 s.peer.push_str(&label);
             }
+            let enc_ok = !host.require_encrypted(&s) || (s.encrypted && ch.cipher.is_some());
             if s.lease.is_some() {
-                let enc_ok = !host.mode.encrypted() || (s.encrypted && ch.cipher.is_some());
                 if !s.lease_active()
                     || !s.os_capture
                     || !enc_ok
@@ -268,6 +360,9 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
                 s.request_key();
                 s.transition(Phase::Capturing);
                 return Ok(());
+            }
+            if !enc_ok {
+                return Err(Failure::Handshake);
             }
             s.transition(Phase::Pending);
         }
@@ -538,42 +633,20 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
                         }
                     }
                     if let Some((codec, frame)) = frame_to_send {
-                        let bytes = frame.data.len() as u64;
-                        let q_us = frame.enqueued_at.elapsed().as_micros() as u64;
-                        if let Err(reason) = host.check() {
-                            *tx_err_ref.lock().unwrap() = Some(reason);
-                            tx_done_ref.store(true, Ordering::Release);
-                            let _ = writer.socket.shutdown(Shutdown::Both);
-                            break;
-                        }
-                        let w_start = Instant::now();
-                        if let Err(e) = writer.write(video(frame, codec)) {
-                            {
-                                let mut s = host.lock();
-                                s.perf.write_error = s.perf.write_error.saturating_add(1);
+                        match verify_and_write_video(host, &mut writer, codec, frame) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                if host.check().is_err() {
+                                    break;
+                                }
                             }
-                            *tx_err_ref.lock().unwrap() = Some(e.into());
-                            tx_done_ref.store(true, Ordering::Release);
-                            let _ = writer.socket.shutdown(Shutdown::Both);
-                            break;
-                        }
-                        let w_us = w_start.elapsed().as_micros() as u64;
-                        let mut s = host.lock();
-                        if s.phase != Phase::Sharing || s.remaining().is_zero() {
-                            break;
-                        }
-                        if s.sent == 0 {
-                            if let Some(a) = s.lease.as_mut() {
-                                a.sessions = a.sessions.saturating_add(1);
-                                a.last_issue = Failure::None;
+                            Err(reason) => {
+                                *tx_err_ref.lock().unwrap() = Some(reason);
+                                tx_done_ref.store(true, Ordering::Release);
+                                let _ = writer.socket.shutdown(Shutdown::Both);
+                                break;
                             }
                         }
-                        s.sent += 1;
-                        s.bytes += bytes;
-                        s.perf.tx_ok = s.perf.tx_ok.saturating_add(1);
-                        s.perf.tx_bytes = s.perf.tx_bytes.saturating_add(bytes);
-                        s.perf.tx_queue_hist.record(q_us);
-                        s.perf.write_hist.record(w_us);
                     }
                 }
             })

@@ -216,6 +216,14 @@ impl Default for QueueAgeConfig {
 }
 
 impl QueueAgeConfig {
+    /// Returns build-time defaults: disabled unless compiled with `--features queue-age-policy`.
+    pub fn from_build_defaults() -> Self {
+        Self {
+            enabled: cfg!(feature = "queue-age-policy"),
+            ..Self::default()
+        }
+    }
+
     #[inline]
     fn soft_age(&self) -> Duration {
         Duration::from_millis(self.soft_ms)
@@ -915,7 +923,7 @@ impl CtrlSession {
                 incoming: None,
                 text_skipped: false,
                 password: cfg.password,
-                queue_cfg: QueueAgeConfig::default(),
+                queue_cfg: QueueAgeConfig::from_build_defaults(),
                 decoder_has_csd: false,
                 queue_gen: 0,
                 need_keyframe: false,

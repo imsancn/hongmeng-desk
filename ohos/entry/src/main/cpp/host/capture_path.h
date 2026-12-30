@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 
 #ifndef HMDESK_CAPTURE_PATH
@@ -355,6 +356,7 @@ class AuthGateState {
         bool discard = false;
         bool phaseAuthorized = false;
         bool unattended = false;
+        bool requireEncrypted = true;
         bool leaseOk = false;
         bool encryptedOk = false;
         bool isKey = false;
@@ -438,7 +440,11 @@ class AuthGateState {
             ++droppedUnauth_;
             return GateResult::DropUnauth;
         }
-        if (in.unattended && (!in.leaseOk || !in.encryptedOk)) {
+        if (in.requireEncrypted && !in.encryptedOk) {
+            ++droppedUnauth_;
+            return GateResult::DropUnauth;
+        }
+        if (in.unattended && !in.leaseOk) {
             ++droppedUnauth_;
             return GateResult::DropUnauth;
         }
@@ -501,5 +507,223 @@ class AuthGateState {
     uint64_t droppedUnauth_ = 0;
     uint64_t droppedWaitKey_ = 0;
 };
+
+// Bounded input-to-output provenance tracker (R2).
+// Associates each encoded input frame's unique PTS with its immutable (captureGen, sendEpoch).
+// Late callbacks arriving after a barrier/clear or without a matching input record are rejected.
+class InFlightTagTracker {
+  public:
+    static constexpr size_t kMaxEntries = 64;
+
+    struct Entry {
+        int64_t ptsUs = 0;
+        uint64_t captureGen = 0;
+        uint32_t sendEpoch = 0;
+        bool valid = false;
+    };
+
+    void recordInput(int64_t ptsUs, uint64_t captureGen, uint32_t sendEpoch) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (entries_.size() >= kMaxEntries) {
+            entries_.pop_front();
+            ++evicted_;
+        }
+        entries_.push_back(Entry{ptsUs, captureGen, sendEpoch, true});
+    }
+
+    bool cancelInput(int64_t ptsUs) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->valid && it->ptsUs == ptsUs) {
+                entries_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool consumeOutput(int64_t ptsUs, uint64_t& outGen, uint32_t& outEpoch) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->valid && it->ptsUs == ptsUs) {
+                outGen = it->captureGen;
+                outEpoch = it->sendEpoch;
+                entries_.erase(it);
+                return true;
+            }
+        }
+        ++unmatched_;
+        return false;
+    }
+
+    void clear() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        entries_.clear();
+    }
+
+    size_t size() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return entries_.size();
+    }
+
+    uint64_t unmatchedCount() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return unmatched_;
+    }
+
+    uint64_t evictedCount() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return evicted_;
+    }
+
+  private:
+    mutable std::mutex mtx_;
+    std::deque<Entry> entries_;
+    uint64_t unmatched_ = 0;
+    uint64_t evicted_ = 0;
+};
+
+// Thread-safe epoch barrier for Surface encoder modes (P1).
+// Prevents late pre-flush outputs or outputs after a failed flush from being
+// misattributed to a newer epoch. Delivery is halted in Flushing and Failed states
+// until either flush+start completes cleanly or the encoder is rebuilt and reset().
+class SurfaceEpochBarrier {
+  public:
+    enum class State : int {
+        WaitingKey = 0,
+        Open = 1,
+        Flushing = 2,
+        Failed = 3,
+    };
+
+    void reset(uint64_t captureGen, uint32_t sendEpoch) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        state_ = State::WaitingKey;
+        captureGen_ = captureGen;
+        sendEpoch_ = sendEpoch;
+    }
+
+    void beginFlush() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (state_ != State::Failed)
+            state_ = State::Flushing;
+    }
+
+    void completeFlush(uint64_t captureGen, uint32_t newEpoch) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        captureGen_ = captureGen;
+        sendEpoch_ = newEpoch;
+        state_ = State::WaitingKey;
+    }
+
+    void markFailed() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        state_ = State::Failed;
+    }
+
+    bool acceptsCsd(uint32_t& outEpoch) const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (state_ == State::Flushing || state_ == State::Failed)
+            return false;
+        outEpoch = sendEpoch_;
+        return true;
+    }
+
+    bool evaluateOutput(bool hasFullKey, uint64_t& outGen, uint32_t& outEpoch) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (state_ == State::Flushing || state_ == State::Failed) {
+            ++droppedBarrier_;
+            return false;
+        }
+        if (state_ == State::WaitingKey) {
+            if (!hasFullKey) {
+                ++droppedWaitKey_;
+                return false;
+            }
+            state_ = State::Open;
+        }
+        outGen = captureGen_;
+        outEpoch = sendEpoch_;
+        return true;
+    }
+
+    State state() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return state_;
+    }
+
+    bool isFailed() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return state_ == State::Failed;
+    }
+
+    bool isHalted() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return state_ == State::Flushing || state_ == State::Failed;
+    }
+
+    uint64_t activeCaptureGen() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return captureGen_;
+    }
+
+    uint32_t activeSendEpoch() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return sendEpoch_;
+    }
+
+    uint64_t droppedBarrierCount() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return droppedBarrier_;
+    }
+
+    uint64_t droppedWaitKeyCount() const {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return droppedWaitKey_;
+    }
+
+  private:
+    mutable std::mutex mtx_;
+    State state_ = State::WaitingKey;
+    uint64_t captureGen_ = 0;
+    uint32_t sendEpoch_ = 0;
+    uint64_t droppedBarrier_ = 0;
+    uint64_t droppedWaitKey_ = 0;
+};
+
+// GPU-blit EGLSurface swap return codes shared between display_surface.h and capture.h.
+constexpr int kGpuBlitSwapOk = 0;
+constexpr int kGpuBlitSwapEglFailed = -470;
+constexpr int kGpuBlitSwapWorkerStopped = -471;
+constexpr int kGpuBlitSwapTimeout = -472;
+
+enum class GpuBlitDetachDecision : int {
+    SafeToCloseAndRebuild = 0,
+    DeferCloseUntilGpuJoin = 1,
+};
+
+// Only close/destroy the encoder's OHNativeWindow immediately when the GL thread
+// has proven it detached and destroyed its EGLSurface.
+inline GpuBlitDetachDecision decideGpuBlitAfterDetach(int detachRc) {
+    return detachRc == kGpuBlitSwapOk ? GpuBlitDetachDecision::SafeToCloseAndRebuild
+                                      : GpuBlitDetachDecision::DeferCloseUntilGpuJoin;
+}
+
+enum class GpuBlitReattachDecision : int {
+    RebuildSucceeded = 0,
+    SafeToCloseNowAndFail = 1,
+    DeferCloseUntilGpuJoinAndFail = 2,
+};
+
+// On synchronous EGL failure (-470), reattachTarget() already detached on the GL
+// thread before returning. On timeout (-472) or worker exit (-471) or unknown codes,
+// defer avc.close() until after gpu.close() joins the GL worker thread.
+inline GpuBlitReattachDecision decideGpuBlitAfterReattach(int reattachRc) {
+    if (reattachRc == kGpuBlitSwapOk)
+        return GpuBlitReattachDecision::RebuildSucceeded;
+    if (reattachRc == kGpuBlitSwapEglFailed)
+        return GpuBlitReattachDecision::SafeToCloseNowAndFail;
+    return GpuBlitReattachDecision::DeferCloseUntilGpuJoinAndFail;
+}
 
 } // namespace hm

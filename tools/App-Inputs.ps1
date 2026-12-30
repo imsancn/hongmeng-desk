@@ -1,6 +1,7 @@
-#requires -Version 7.2
+#requires -Version 5.1
 # SPDX-License-Identifier: AGPL-3.0-only
 # Common checks for the one-entry app. All paths in the manifest are relative.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Get-AppInputs([string]$ProjectRoot) {
     $paths = @('core\Cargo.toml','core\Cargo.lock','core\build.rs','core\src','core\upstream',
                'tools\Build-App.ps1','tools\App-Inputs.ps1','tools\Sign-App.ps1','tools\build-vpx.sh',

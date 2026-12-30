@@ -93,28 +93,38 @@ class Input {
         return rc == INPUT_SUCCESS ? end : rc;
     }
 
-    int apply(const InputEvent& e) {
+    int apply(const InputEvent& e, bool& effective) {
+        effective = false;
         if (e.kind >= 1 && e.kind <= 3) {
             if (e.x >= 0 && e.y >= 0 && e.x < width && e.y < height) {
                 x = std::max(e.x, 1);
                 y = std::max(e.y, 1);
             } else if (e.kind != 3)
                 return -305;
-            if (e.kind == 1)
-                return mouse(MOUSE_ACTION_MOVE, heldButtons);
+            if (e.kind == 1) {
+                const int rc = mouse(MOUSE_ACTION_MOVE, heldButtons);
+                effective = (rc == INPUT_SUCCESS);
+                return rc;
+            }
             if (e.code != 1 && e.code != 2 && e.code != 4)
                 return -306;
             const bool down = e.kind == 2;
             if (bool(heldButtons & e.code) == down)
                 return INPUT_SUCCESS;
             const int rc = mouse(down ? MOUSE_ACTION_BUTTON_DOWN : MOUSE_ACTION_BUTTON_UP, e.code);
-            if (rc == INPUT_SUCCESS)
+            if (rc == INPUT_SUCCESS) {
                 heldButtons ^= e.code;
+                effective = true;
+            }
             return rc;
         }
         if (e.kind == 4) {
+            if (e.x == 0 && e.y == 0)
+                return INPUT_SUCCESS;
             const int rc = wheel(MOUSE_AXIS_SCROLL_VERTICAL, e.y);
-            return rc == INPUT_SUCCESS ? wheel(MOUSE_AXIS_SCROLL_HORIZONTAL, e.x) : rc;
+            const int out = rc == INPUT_SUCCESS ? wheel(MOUSE_AXIS_SCROLL_HORIZONTAL, e.x) : rc;
+            effective = (out == INPUT_SUCCESS);
+            return out;
         }
         if (e.kind != 5 && e.kind != 6)
             return -307;
@@ -128,6 +138,7 @@ class Input {
                 heldKeys.push_back(e.code);
             else if (!down)
                 heldKeys.erase(held);
+            effective = true;
         }
         return rc;
     }
@@ -215,10 +226,12 @@ class Input {
         return hm_activate(allow);
     }
 
-    void pump() {
+    // Returns the count of authorized, valid, effective input events injected.
+    // Returns 0 whenever unauthorized, revoked, error, or no effective event occurred.
+    int pump() {
         std::lock_guard<std::mutex> lock(gate);
         if (!requested)
-            return;
+            return 0;
         const auto session = hm_status();
         const bool preparing = session.unattended && session.phase == LEASE_READY;
         const bool live = session.phase == SHARING && session.sent > 0;
@@ -230,7 +243,7 @@ class Input {
             (session.unattended && !preparing && !session.pregranted) ||
             (grant != AUTHORIZED && now >= deadline)) {
             revokeLocked();
-            return;
+            return 0;
         }
         if (session.unattended && (!live || attach) && (activeSession || !heldKeys.empty() || heldButtons)) {
             releaseHeldLocked();
@@ -244,7 +257,7 @@ class Input {
             if (rc != INPUT_SUCCESS || (grant == AUTHORIZED && status != AUTHORIZED)) {
                 error = rc;
                 revokeLocked();
-                return;
+                return 0;
             }
             if (status == AUTHORIZED) {
                 if (preparing) {
@@ -257,8 +270,9 @@ class Input {
             }
         }
         if (grant != AUTHORIZED || !live || (session.unattended && activeSession != session.sessions))
-            return;
+            return 0;
         // Bound each batch so local Stop and Revoke cannot starve.
+        int appliedCount = 0;
         for (int n = 0; n < 32; ++n) {
             InputEvent event{};
             const int got = hm_poll(&event);
@@ -266,21 +280,25 @@ class Input {
                 const auto current = hm_status();
                 if (current.pregranted && current.phase != SHARING) {
                     releaseHeldLocked();
-                    return;
+                    return appliedCount;
                 }
             }
             if (got < 0 || notification.load() == UNAUTHORIZED) {
                 revokeLocked();
-                return;
+                return 0;
             }
             if (!got)
-                return;
-            if (const int rc = apply(event); rc != INPUT_SUCCESS) {
+                return appliedCount;
+            bool effective = false;
+            if (const int rc = apply(event, effective); rc != INPUT_SUCCESS) {
                 error = rc;
                 revokeLocked();
-                return;
+                return 0;
             }
+            if (effective)
+                ++appliedCount;
         }
+        return appliedCount;
     }
 };
 } // namespace hm
