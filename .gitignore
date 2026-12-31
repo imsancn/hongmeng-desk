@@ -2,6 +2,7 @@
 .local/
 .build/
 out/
+dist/
 target/
 build/
 .hvigor/

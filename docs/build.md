@@ -82,3 +82,18 @@ $profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
 - 若原生链接缺少 `.so` 或头文件，先确认 Native SDK 的 API 版本与架构。ArkTS 工程单独打开时不会自动构建 Rust 或链接 libvpx，请使用仓库构建脚本。
 - Hvigor 报错请检查 `hv-compile.log`，打包报错请检查 `pack-hap.log`。JDK 25 运行 SDK 打包工具时可能显示 `sun.misc.Unsafe` 弃用警告。
 - 调试签名失败时检查单设备 profile 的类型和本机 SDK 的示例证书。签名日志可能包含设备信息，仅保留在本机。
+
+## 版本发布（GitHub Actions）
+
+推送 `v<版本号>` 标签（如 `v1.2.24`）时，`.github/workflows/release.yml` 会自动执行并发布 GitHub Release：
+
+```powershell
+git tag v1.2.24
+git push origin v1.2.24
+```
+
+- 校验标签格式不低于 `core/Cargo.toml` 的基准版本，并运行 `cargo test --manifest-path core/Cargo.toml --locked`。
+- 自动从 `docs/release-notes.md` 提取对应版本的「版本演进」更新内容，附上自上一个版本标签以来的提交列表、权限声明与构建说明，作为 Release 正文。
+- 附带源码归档（`.tar.gz` / `.zip`）与 `SHA256SUMS.txt`。
+- 云端没有 OpenHarmony API 23 SDK 与设备绑定调试 profile，无法直接产出 HAP；安装包仍按上文在本机执行 `Build-App.ps1` / `Sign-App.ps1` 生成，调试 HAP 不上传公开仓库。
+- 也可在 GitHub Actions 页面手动触发 `Release` 工作流。

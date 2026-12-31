@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Validate tag and build core
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag '$TAG' must look like v1.2.0"
+            exit 1
+          fi
+          BASE_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' core/Cargo.toml | head -n 1)"
+          NUMERIC_VERSION="${VERSION%%-*}"
+          if [[ "$(printf '%s\n%s\n' "$BASE_VERSION" "$NUMERIC_VERSION" | sort -V | head -n 1)" != "$BASE_VERSION" ]]; then
+            echo "::error::Tag version $VERSION is lower than core/Cargo.toml version $BASE_VERSION"
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
+          cargo test --manifest-path core/Cargo.toml --locked
+
+      - name: Generate release notes and source archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$RELEASE_VERSION"
+          TAG="${GITHUB_REF_NAME}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -Fvx "$TAG" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+
+          # Extract the matching version section from docs/release-notes.md when present.
+          NOTES_SECTION="$(awk -v ver="$VERSION" '
+            $0 ~ "^## 版本演进：" ver " 更新内容[[:space:]]*$" {flag=1; next}
+            flag && /^## / {exit}
+            flag {print}
+          ' docs/release-notes.md | tr -d '\r' | sed -e 's/[[:space:]]*$//' | awk '
+            /^---$/ { pending = pending "---\n"; next }
+            /^$/ { pending = pending "\n"; next }
+            { printf "%s%s\n", pending, $0; pending = "" }
+          ')"
+          NOTES_SECTION="${NOTES_SECTION#$'\n'}"
+
+          {
+            echo "# 开鸿无界 OHDesk $VERSION"
+            echo
+            echo "> 发布日期：$(date -u +%Y-%m-%d) · 提交：\`${GITHUB_SHA::7}\`"
+            echo
+            echo "## 更新内容"
+            echo
+            if [[ -n "$NOTES_SECTION" ]]; then
+              echo "$NOTES_SECTION"
+            else
+              echo "本次版本未单列更新章节，变更摘要见下方提交列表（完整说明见 \`docs/release-notes.md\`）。"
+            fi
+            echo
+            if [[ -n "$PREV_TAG" ]]; then
+              echo "## 变更提交（${PREV_TAG}..${TAG}）"
+            else
+              echo "## 变更提交"
+            fi
+            echo
+            git log --no-merges --pretty=format:'- %h %s' ${PREV_TAG:+"$PREV_TAG..$TAG"}
+            echo
+            echo
+            echo "## 构建与交付"
+            echo
+            echo "- 云端已执行 \`cargo test --manifest-path core/Cargo.toml --locked\` 并打包源码归档与 SHA256 校验清单（见附件）。"
+            echo "- HAP 安装包需在 Windows 本机使用 OpenHarmony API 23 SDK 运行 \`tools/Build-App.ps1\` 构建，按需用 \`tools/Sign-App.ps1\` 签名；调试 HAP 含设备绑定信息，不上传公开仓库。"
+            echo "- 权限声明：$(grep -o '"name": "ohos\.permission\.[A-Z_]*"' ohos/entry/src/main/module.json5 | sed 's/.*"\(.*\)"/\1/' | sort -u | awk 'BEGIN{ORS=""} {printf "%s%s", sep, $0; sep="、"}')"
+            echo "- 协议兼容：RustDesk 1.5.5 · 自建 \`hbbs / hbbr\` 1.1.16"
+          } > "$RUNNER_TEMP/release-notes.md"
+
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="OHDesk-${VERSION}/" "$GITHUB_SHA" -o "dist/OHDesk-${VERSION}-source.tar.gz"
+          git archive --format=zip --prefix="OHDesk-${VERSION}/" "$GITHUB_SHA" -o "dist/OHDesk-${VERSION}-source.zip"
+          (cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
+          cat "$RUNNER_TEMP/release-notes.md"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          FLAGS=(--title "开鸿无界 OHDesk $RELEASE_VERSION" --notes-file "$RUNNER_TEMP/release-notes.md")
+          if [[ "$RELEASE_VERSION" == *-* ]]; then FLAGS+=(--prerelease); fi
+          gh release create "$TAG" "${FLAGS[@]}" dist/*
