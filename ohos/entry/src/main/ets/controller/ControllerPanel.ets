@@ -10,7 +10,7 @@ import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './Ct
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, BANNER_START, GOOD, FAIR, POOR, iconTint, CONTENT_WIDTH } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { StepFlow, ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 enum SessionTool { None, Clipboard, Keyboard, Details }
@@ -60,6 +60,7 @@ export struct ControllerPanel {
   @State private method: number = CtrlMethod.Relay
   @State private decoderPref: number = 0
   @State private automatic: boolean = true
+  @State private failedStep: number = -1
   @State private target: string = ''
   @State private confirmedLan: boolean = false
   @State private profile: ServerProfile = new ServerProfile()
@@ -314,10 +315,18 @@ export struct ControllerPanel {
     this.bookmarkName = ''
     this.notify('已填入「' + item.name + '」，请输入' + (this.unattended ? '访问码。' : '连接码。'))
     this.scroll.scrollEdge(Edge.Top)
+    const epoch = this.generation
+    setTimeout(() => {
+      if (epoch === this.generation && this.state.phase === CtrlPhase.Idle) {
+        try { this.getUIContext().getFocusController().requestFocus('connection-code') }
+        catch { return }
+      }
+    }, 80)
   }
 
   private selectTarget(value: string): void {
     this.target = value
+    this.failedStep = -1
     this.confirmedLan = false
     this.notify('')
     if (!this.automatic) { return }
@@ -332,6 +341,7 @@ export struct ControllerPanel {
   }
 
   private setMode(next: number, automatic: boolean = false): void {
+    this.failedStep = -1
     this.automatic = automatic
     this.password = ''
     this.confirmedLan = false
@@ -539,6 +549,7 @@ export struct ControllerPanel {
     if (next.phase === CtrlPhase.Ended || next.phase === CtrlPhase.Failed || next.phase === CtrlPhase.Idle) {
       const msg = this.unattended && next.error === 10 ?
         '主控 ID 或访问码不匹配。请先和机主核对，累计 5 次失败将结束授权。' : reason(next.error)
+      if (next.phase === CtrlPhase.Failed) { this.failedStep = this.connectionStep() }
       this.stopSession(msg, next.phase === CtrlPhase.Failed)
       return
     }
@@ -990,15 +1001,25 @@ export struct ControllerPanel {
     Flex({ direction: (!this.layout.narrow || this.layout.short) ? FlexDirection.Row : FlexDirection.Column,
       justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start }) {
       Column() {
-        DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.layout.tiny,
-          hint: this.automatic ? '设备 ID 或 IP 地址' : (this.method === CtrlMethod.Relay ? '目标设备 ID' : 'IP 地址或 IP:端口'),
-          onEdit: (v: string) => {
-            // Recreating the form after a call can echo its initial text.
-            if (v !== this.target) { this.selectTarget(v) }
-          } })
+        Row({ space: 8 }) {
+          Column() {
+            DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.layout.tiny,
+              hint: this.automatic ? '设备 ID 或 IP 地址' : (this.method === CtrlMethod.Relay ? '目标设备 ID' : 'IP 地址或 IP:端口'),
+              onEdit: (v: string) => {
+                // Recreating the form after a call can echo its initial text.
+                if (v !== this.target) { this.selectTarget(v) }
+              } })
+          }.layoutWeight(1)
+          if (this.automatic && this.target.trim()) {
+            Text(this.method === CtrlMethod.Lan ? '自动 · 局域网' : '自动 · 自建中继')
+              .fontSize(13).fontColor(TEAL).backgroundColor(SOFT).borderRadius(8)
+              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+          }
+        }.width('100%').alignItems(VerticalAlign.Bottom)
       }.width((!this.layout.narrow || this.layout.short) ? '53%' : '100%')
       Column() {
-        DeskField({ label: this.unattended ? '访问码' : '连接码', value: this.password, kind: InputType.Password, dense: this.layout.tiny,
+        DeskField({ fieldId: 'connection-code', label: this.unattended ? '访问码' : '连接码', value: this.password, dense: this.layout.tiny,
+          kind: InputType.Password,
           hint: this.unattended ? '6 位访问码' : (this.layout.tiny ? '连接码' : '连接码或访问密码'),
           onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
       }.width((!this.layout.narrow || this.layout.short) ? '44.5%' : '100%').margin({ top: (!this.layout.narrow || this.layout.short) ? 0 : 14 })
@@ -1095,6 +1116,9 @@ export struct ControllerPanel {
           PanelNote({ text: '仅观看会收回本轮值守的键鼠权限。恢复操作需要机主重新授权。' })
         }
         if (this.showSave) { this.SaveDevice() }
+        if (this.failedStep >= 0 && this.error) {
+          StepFlow({ labels: this.connectionSteps(), current: this.failedStep, failed: true })
+        }
         if (this.tip) { Notice({ text: this.tip, error: this.error }) }
         this.Actions()
       }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1102,11 +1126,32 @@ export struct ControllerPanel {
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private connectionSteps(): string[] {
+    const steps: string[] = [this.method === CtrlMethod.Relay ? '连接服务器' : '连接设备']
+    if (this.method !== CtrlMethod.Lan) { steps.push('加密握手') }
+    steps.push('验证')
+    if (!this.unattended) { steps.push('等待同意') }
+    steps.push('首帧')
+    return steps
+  }
+
+  private connectionStep(): number {
+    const phase = this.state.phase
+    if (phase === CtrlPhase.Connecting || phase === CtrlPhase.Idle) { return 0 }
+    const steps = this.connectionSteps()
+    if (phase === CtrlPhase.Streaming) { return steps.length - 1 }
+    if (phase === CtrlPhase.WaitingApproval && !this.unattended) { return steps.indexOf('等待同意') }
+    if (phase === CtrlPhase.Handshaking && this.method !== CtrlMethod.Lan) { return 1 }
+    return steps.indexOf('验证')
+  }
+
   @Builder
   ConnectingCard() {
     Column({ space: 16 }) {
+      StepFlow({ labels: this.connectionSteps(), current: this.connectionStep() })
       LoadingProgress().width(36).height(36).color(TEAL)
-      PanelHeading({ text: this.unattended && this.state.phase === CtrlPhase.Authenticating ?
+      PanelHeading({ text: this.state.phase === CtrlPhase.Streaming ? '等待远端首帧' :
+        this.unattended && this.state.phase === CtrlPhase.Authenticating ?
         '正在验证主控 ID 和访问码' : PHASES[this.state.phase] })
       Text(this.state.phase === CtrlPhase.WaitingApproval ? '请等待对方同意共享屏幕。' : this.target)
         .fontSize(15).fontColor(MUTED).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_ALL)
@@ -1374,7 +1419,7 @@ export struct ControllerPanel {
 
   build() {
     Column({ space: 8 }) {
-      if (this.state.phase === CtrlPhase.Streaming) {
+      if (this.state.phase === CtrlPhase.Streaming && (this.frameMap !== undefined || this.shouldUseSurface())) {
         this.StreamingView()
       } else {
         Scroll(this.scroll) {

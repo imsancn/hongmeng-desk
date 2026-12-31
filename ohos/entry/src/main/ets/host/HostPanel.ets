@@ -8,7 +8,7 @@ import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenAc
   historyLine, lastIssue, stageTitle } from './Unattended'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_CODE, BANNER_START } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { StepFlow, ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 @Component
@@ -28,6 +28,7 @@ export struct HostPanel {
   @State private editingServer: boolean = false
   @State private showSettings: boolean = false
   @State private showDetails: boolean = false
+  @State private showLeaseHelp: boolean = false
   @State private servers: ServerProfile[] = []
   @State private contacts: Contact[] = []
   @State private password: string = ''
@@ -542,16 +543,35 @@ export struct HostPanel {
   }
 
   @Builder
+  PermissionCard(title: string, description: string, selected: boolean, allowInput: boolean) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 6 }) {
+        Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(selected ? TEAL : INK)
+        Text(description).fontSize(13).fontColor(BODY)
+      }.width('100%')
+    }.layoutWeight(1).height(72).borderRadius(10)
+      .backgroundColor(selected ? SOFT : WASH).border({ width: 1, color: selected ? TEAL : LINE })
+      .hoverEffect(HoverEffect.Highlight)
+      .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } })
+      .accessibilityText(title + '，' + description + (selected ? '，已选中' : ''))
+      .onClick(() => {
+        if (allowInput && this.state.grant === 0) { this.control() }
+        if (!allowInput && this.state.grant !== 0) { this.control() }
+      })
+  }
+
+  @Builder
   LeaseReady() {
     PanelHeading({ text: '选择本次权限' })
     PanelNote({ text: '系统采屏已启动，目前尚未开放网络。开启后，在有效期内通过验证的主控可以直接连接和重连。' })
     PanelNote({ text: '请保持本机亮屏且已解锁。系统自动熄屏或锁屏会结束本轮授权。' })
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '有效时长', value: DURATION_NAMES[this.durationIndex] })
-    DetailRow({ label: '键鼠权限', value: this.state.grant === 2 ? '已获系统授权' : (this.state.grant === 1 ? '等待系统确认' : '只读') })
-    Button(this.state.grant === 0 ? '申请键鼠权限（可选）' : (this.state.grant === 1 ? '取消申请' : '改为只读'),
-      { type: ButtonType.Normal }).width('100%').height(42).fontSize(15).borderRadius(10)
-      .backgroundColor(SOFT).fontColor(TEAL).onClick(() => { this.control() })
+    Row({ space: 12 }) {
+      this.PermissionCard('只读（推荐）', '仅查看屏幕', this.state.grant === 0, false)
+      this.PermissionCard('允许键鼠', this.state.grant === 1 ? '等待系统确认' :
+        (this.state.grant === 2 ? '已获系统授权' : '申请系统授权'), this.state.grant !== 0, true)
+    }.width('100%')
     PanelNote({ text: this.state.grant === 2 ? '主控可以操作键盘和鼠标，包含其他可见应用。收回后本次不能重新授予。' :
       '保持只读时，对方只能查看主屏，无法操作键盘和鼠标。' })
     if (this.method !== Method.Lan) {
@@ -836,6 +856,23 @@ export struct HostPanel {
   build() {
     Column() {
       if (this.state.phase !== Phase.Idle) { this.Header() }
+      if (this.unattended && (this.state.phase === Phase.Idle || this.state.phase === Phase.Setup ||
+        this.state.phase === Phase.Arming || this.state.phase === Phase.Ready)) {
+        Row({ space: 8 }) {
+          Column() {
+            StepFlow({ labels: ['配置', '记下访问码', '采屏授权', '权限与开启'],
+              current: this.state.phase === Phase.Idle ? 0 : this.state.phase - Phase.Setup + 1 })
+          }.layoutWeight(1)
+          Button({ type: ButtonType.Normal }) {
+            Image($r('app.media.ic_info')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), BODY))
+          }.width(32).height(32).backgroundColor(Color.Transparent).accessibilityText('值守说明')
+            .onClick(() => { this.showLeaseHelp = !this.showLeaseHelp })
+            .bindPopup(this.showLeaseHelp, {
+              message: '授权后，指定主控可在时限内多次接入。锁屏、熄屏或退出应用会结束值守。',
+              placement: Placement.Bottom, onStateChange: (event) => { this.showLeaseHelp = event.isVisible }
+            })
+        }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 20, right: 20, top: 10 })
+      }
       if (this.historyError) { PanelNote({ text: '最近的无人值守记录未能完整保存。' }) }
       if (this.tip.length > 0) {
         Column() {

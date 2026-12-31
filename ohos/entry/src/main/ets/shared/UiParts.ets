@@ -11,9 +11,9 @@ export enum ButtonSize { L = 46, M = 40, S = 32 }
 function deskInteraction() {
   .hoverEffect(HoverEffect.Highlight)
   .stateStyles({
-    normal: { .border({ width: 0 }) },
+    normal: { .border({ width: 0, radius: Radius.M }) },
     pressed: { .opacity(0.82) },
-    focused: { .border({ width: 2, color: BODY }) }
+    focused: { .border({ width: 2, color: BODY, radius: Radius.M }) }
   })
 }
 
@@ -213,6 +213,7 @@ export struct DeskField {
   }
 }
 
+  @Prop fieldId: string = ''
 @Component
 export struct TextAction {
   @Prop label: string = ''
@@ -228,6 +229,7 @@ export struct TextAction {
           Image(this.icon).width(16).height(16).colorFilter(iconTint(this.getUIContext(), this.color))
         }
         Text(this.label).fontSize(Font.Body).fontColor(this.color).fontWeight(FontWeight.Medium)
+        .id(this.fieldId)
       }
     }.height(36).padding({ left: 6, right: 6 }).borderRadius(Radius.S)
       .backgroundColor(this.selected ? SOFT : Color.Transparent).accessibilityText(this.label).deskInteraction()
@@ -274,5 +276,26 @@ export struct LanConfirmation {
         .fontSize(this.dense ? 13 : 14).fontColor(WARNING).lineHeight(21).layoutWeight(1)
         .onClick(() => { this.accepted = !this.accepted })
     }.width('100%').padding(this.dense ? 6 : 10).backgroundColor(WARNING_SOFT).borderRadius(Radius.M)
+  }
+}
+
+@Component
+export struct StepFlow {
+  @Prop labels: string[] = []
+  @Prop current: number = 0
+  @Prop failed: boolean = false
+
+  build() {
+    Row({ space: Space.XS }) {
+      ForEach(this.labels, (label: string, index: number) => {
+        Column({ space: Space.S }) {
+          Row().height(3).width('100%').borderRadius(2)
+            .backgroundColor(this.failed && index === this.current ? RED : (index <= this.current ? TEAL : LINE))
+          Text(label).fontSize(Font.Caption).maxLines(2).textAlign(TextAlign.Center)
+            .fontColor(this.failed && index === this.current ? RED : (index <= this.current ? TEAL : MUTED))
+            .fontWeight(index === this.current ? FontWeight.Medium : FontWeight.Regular)
+        }.layoutWeight(1)
+      }, (label: string) => label)
+    }.width('100%').alignItems(VerticalAlign.Top)
   }
 }
