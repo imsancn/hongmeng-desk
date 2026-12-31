@@ -409,7 +409,7 @@ void runUnattendedScenario(const std::string& selfPath, int method, bool forceVp
         hm_begin(method, addr.c_str(), "", "", filesDir, 640, 360, forceVp8, selector, 30);
     assert(beginRc == 0);
     const std::string pw = readHmText(0);
-    assert(pw.size() == 8);
+    assert(pw.size() == 6 && pw.find_first_not_of("0123456789") == std::string::npos);
     const std::string hostId = readHmText(1);
     const std::string hostPk = (method == 1) ? readHmText(3) : std::string();
 
