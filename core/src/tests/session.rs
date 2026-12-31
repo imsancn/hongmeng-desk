@@ -64,8 +64,14 @@ fn codec_negotiation_respects_abilities_and_local_override() {
 #[test]
 fn expired_code_cannot_be_revived_and_closed_invites_stay_closed() {
     let h = host(false);
+    let original = h.lock().password.clone();
+    assert_eq!(original.len(), 6);
+    assert!(original.bytes().all(|byte| byte.is_ascii_digit()));
     assert!(h.rotate());
-    assert_eq!(h.lock().password.len(), 6);
+    let replacement = h.lock().password.clone();
+    assert_eq!(replacement.len(), 6);
+    assert!(replacement.bytes().all(|byte| byte.is_ascii_digit()));
+    assert!(replacement != original);
     h.lock().since = Instant::now() - INVITE;
     assert!(!h.rotate());
     assert_eq!(h.check(), Err(Failure::Expired));
@@ -96,12 +102,14 @@ fn capture_needs_consent_then_os_start_then_matching_keyframe() {
     assert!(submit(true));
     assert_eq!(h.lock().phase, Phase::Sharing);
     assert!(!h.lock().set_input(true));
+    assert!(!h.lock().set_clipboard(true));
     h.lock().sent = 1;
     assert!(h.lock().set_input(true));
-    assert!(!h.lock().set_clipboard(true));
+    assert!(h.lock().set_clipboard(true));
     h.finish(Failure::Disconnected);
     let s = h.lock();
     assert!(!s.os_capture && s.frames.is_empty() && !s.input.enabled);
+    assert!(!s.clipboard);
 }
 
 #[test]

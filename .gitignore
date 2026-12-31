@@ -33,3 +33,7 @@ id_ed25519*
 *.exe
 *.dll
 .DS_Store
+
+# Local WorkBuddy workspace data
+.workbuddy-ai/
+*.miora

@@ -1,4 +1,4 @@
-# 从源码构建 HMDesk
+# 从源码构建 OHDesk
 
 ## 本机快速构建
 
@@ -11,12 +11,15 @@ $env:JAVA_HOME = 'E:\app\Android\Android Studio\jbr'
 .\tools\Build-App.ps1
 ```
 
-`Build-App.ps1` 构建统一的 HMDesk 1.1.0 单包（`org.hmdesk.host`，`versionCode` 10100，API 23，`x86_64`）：
+`Build-App.ps1` 构建统一的 OHDesk 单包（`org.hmdesk.host`，API 23，`x86_64`）。
+
+- 每个构建目录独立递增版本。脚本分别取源码基准和该目录最近一次成功构建的版本号、版本码中的较大值，再将补丁号和版本码各加 1。以 1.2.0（10200）为基准，首次打包得到 1.2.1（10201），下次得到 1.2.2（10202）。
+- 新版本写入隔离工程的应用和包清单，源码保留基准版本。构建失败时沿用上一次成功的清单。`-StatusOnly` 和重新签名均沿用现有版本。需要连续升级同一台设备时请使用同一构建目录。
 
 - 使用 Cargo 离线编译 Rust 静态库（`--no-default-features --features host,controller`）。
 - 使用 API 23 Clang 编译 `entry.cpp`、`host/host_napi.cpp`、`controller/controller_napi.cpp` 并链接单个 `libentry.so` 与统一的 `libvpx.a`（含 VP8 编码与解码）。
-- 在隔离目录 `.build\stage\app-<随机标识>` 中准备新的 Hvigor 工程并执行 ArkTS 编译与 SDK 打包，产物写入 `.build\artifacts\HMDesk-1.1.0-api23-x86_64-unsigned.hap`。
-- 调用 `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和唯一声明权限 `ohos.permission.INTERNET`，并确认编译产物含主控、被控、地址簿、值守和「关于」组件。
+- 在隔离目录 `.build\stage\app-<随机标识>` 中准备新的 Hvigor 工程并执行 ArkTS 编译与 SDK 打包，产物写入 `.build\artifacts\HMDesk-<版本号>-api23-x86_64-unsigned.hap`。
+- 调用 `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和两项声明权限 `ohos.permission.INTERNET` 和 `ohos.permission.READ_PASTEBOARD`，并确认编译产物含主控、被控、地址簿、值守和「关于」组件。
 - 构建脚本在编译 ArkTS 前按北京时间生成 `yyyy-MM-dd` 格式的构建日期。Hvigor 将其写入 `BuildProfile.BUILD_DATE`，交付清单记录同一值 `buildDate`。直接用 Hvigor 构建时也按北京时间生成。打包和签名都会核对日期，重新签名或安装不会改变应用显示的日期。
 - 将版本、产物摘要与全部构建输入文件的 SHA-256 写入 `.build\app.json`（`format: 2`）。若构建期间源文件发生变化，脚本会列出文件并中止。此脚本不会运行测试、签名、安装或提交。
 
@@ -31,15 +34,15 @@ $profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
 .\tools\Sign-App.ps1 -DeviceProfile $profilePath
 ```
 
-- 签名包位于 `.build\artifacts\HMDesk-1.1.0-api23-x86_64-debug.hap`。签名流程校验包名、版本、API、权限声明和源码清单，并核对嵌入的 profile 与本次签名使用的文件一致。
+- 签名包位于 `.build\artifacts\HMDesk-<版本号>-api23-x86_64-debug.hap`。签名脚本从 `.build\app.json` 读取本次构建的版本，校验包名、版本、API、权限声明和源码清单，并核对嵌入的 profile 与本次签名使用的文件一致。
 - 复用 `host-signing\` 证书可使已安装 `org.hmdesk.host` 1.0.0/1.0.1 的测试机直接覆盖升级，保留设备身份文件 `host-v1.identity` 与 Preferences `host-addresses-v1`。双机联调时，请分别使用各自目标机的授权 profile 生成对应调试包。
 - profile 从签名时起有效 7 天。SDK 示例密钥口令是公开信息，只能用于本地调试。调试 HAP 内含设备绑定信息，不要上传到公开仓库。上架或向其他设备分发须另走正式签名流程。
 - 避免把密钥、签名材料、设备配置或签名日志提交到 Git。
-- 当前清单只有 `ohos.permission.INTERNET`。API 23 的本机 Hvigor 校验器拒绝 `pc` 作为 `deviceTypes`，因此沿用原型的 `default` 和 `2in1`。实际能否在设备类型为 `pc` 的 KaihongOS 物理机安装须独立确认。
+- 调试包使用 normal APL。按 [OpenHarmony 调试 ACL 流程](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/security/AccessToken/declare-permissions-in-acl.md)，仅为 `READ_PASTEBOARD` 配置申请资格。实际读取仍须系统用户授权。商用签名需另行申请受限权限。可设置 `HMDESK_TOOL_HOME` 为工具目录后运行 `node --test tests/clipboard/sync.test.cjs`。API 23 的本机 Hvigor 校验器拒绝 `pc` 作为 `deviceTypes`，因此沿用原型的 `default` 和 `2in1`。实际能否在设备类型为 `pc` 的 KaihongOS 物理机安装须独立确认。
 
 ## 工具链布局
 
-`-ToolHome` 优先于环境变量 `HMDESK_TOOL_HOME`，两者均未设置时使用本仓库的 `.local`。`-Jdk` 优先于 `JAVA_HOME`。本机采用 Node.js 24.22.3、JBR 25、Rust 1.101.0 和 Native SDK 6.1.1.01。建议工具链使用不含空格的目录。
+`-ToolHome` 优先于环境变量 `HMDESK_TOOL_HOME`，两者均未设置时使用本仓库的 `.local`。`-Jdk` 优先于 `JAVA_HOME`。本机采用 Node.js 24.22.3、JBR 25、Rust 1.101.0 和 Native SDK 6.1.0.31。建议工具链使用不含空格的目录。
 
 | 工具根目录内的路径 | 构建所需内容 |
 | --- | --- |

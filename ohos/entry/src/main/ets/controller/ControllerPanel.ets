@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { tr } from '../shared/Language'
+import { common } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 import { ZoomMode, ContentRect, computeContentRect } from './Viewport'
-import { common } from '@kit.AbilityKit'
-import { pasteboard } from '@kit.BasicServicesKit'
+import { ClipboardSync, SyncMode, writeLocalText } from '../shared/ClipboardSync'
 import { image } from '@kit.ImageKit'
 import { controller as native, CtrlStatus } from 'libentry.so'
-import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
+import { AddressBook, formatControllerId, normalizeId, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, BANNER_START, GOOD, FAIR, POOR, iconTint, CONTENT_WIDTH } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { StepFlow, ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { StepFlow, ConfirmButton, ClipSyncControls, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 enum SessionTool { None, Clipboard, Keyboard, Details }
@@ -80,7 +81,6 @@ export struct ControllerPanel {
   @State private readOnly: boolean = false
   @State private clipEnabled: boolean = false
   @State private tool: SessionTool = SessionTool.None
-  @State private clipCompose: string = ''
   @State private receivedClip: string = ''
   @State private quickText: string = ''
   @State private peerLabel: string = ''
@@ -126,6 +126,16 @@ export struct ControllerPanel {
   private lastMoveX: number = -1
   private lastMoveY: number = -1
   private lastMoveBtns: number = -1
+  @State private syncMode: SyncMode = SyncMode.Off
+  @State private syncInfo: string = ''
+  private sync = new ClipboardSync((): boolean => {
+    const current = native.status()
+    return current.phase === CtrlPhase.Streaming && this.clipEnabled && current.clipPerm === 1 &&
+      current.clipboard === 1 && current.encrypted === 1
+  }, (text: string): boolean => native.sendClipboard(text), (mode: SyncMode, info: string) => {
+    this.syncMode = mode
+    this.syncInfo = info
+  })
   private book: AddressBook | undefined
   private timer: number = -1
   private frameGen: number = 0
@@ -146,6 +156,7 @@ export struct ControllerPanel {
 
   aboutToAppear(): void {
     this.renderPath = this.rawState.requestedRenderPath
+    if (this.unattended) { this.setMode(CtrlMethod.Lan) }
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       this.book = new AddressBook(ctx)
@@ -155,7 +166,7 @@ export struct ControllerPanel {
       if (this.request.server) { this.setMode(CtrlMethod.Relay) }
       if (this.request.bookmark) { this.useBookmark(this.request.bookmark) }
     } catch {
-      this.notify('本地地址簿暂时不可用，仍可手动填写。', true)
+      this.notify(tr('本地地址簿暂时不可用，仍可手动填写。'), true)
     }
     if (this.unattended) { this.prepareControllerId() }
   }
@@ -164,6 +175,7 @@ export struct ControllerPanel {
     this.generation++
     this.resetView()
     clearInterval(this.timer)
+    this.sync.stop()
     this.password = ''
     this.detachSurface(true)
     this.releaseMap()
@@ -313,7 +325,7 @@ export struct ControllerPanel {
     this.showSave = false
     this.showOptions = false
     this.bookmarkName = ''
-    this.notify('已填入「' + item.name + '」，请输入' + (this.unattended ? '访问码。' : '连接码。'))
+    this.notify(tr('已填入「') + item.name + tr('」，请输入') + (this.unattended ? tr('访问码。') : tr('连接码。')))
     this.scroll.scrollEdge(Edge.Top)
     const epoch = this.generation
     setTimeout(() => {
@@ -365,11 +377,11 @@ export struct ControllerPanel {
     entry.method = this.method
     const target = this.target.trim()
     if (!target) {
-      this.notify('请输入对方的设备 ID 或 IP 地址。', true)
+      this.notify(tr('请输入对方的设备 ID 或 IP 地址。'), true)
       return undefined
     }
     if (this.method === CtrlMethod.Relay) {
-      entry.peerId = target
+      entry.peerId = normalizeId(target)
     } else {
       const parts = target.split(':')
       const address = parts[0].split('.')
@@ -377,35 +389,35 @@ export struct ControllerPanel {
       if (parts.length > 2 || address.length !== 4 ||
         address.some((v: string) => !/^(0|[1-9][0-9]{0,2})$/.test(v) || Number(v) > 255) ||
         !/^[0-9]{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-        this.notify('请输入有效的 IPv4 地址，可在地址后加端口，例如 192.168.1.8:21118。', true)
+        this.notify(tr('请输入有效的 IPv4 地址，可在地址后加端口，例如 192.168.1.8:21118。'), true)
         return undefined
       }
       entry.address = parts[0] + ':' + port
       if (this.method === CtrlMethod.Pinned) {
-        entry.peerId = this.peerId.trim()
+        entry.peerId = normalizeId(this.peerId)
         entry.publicKey = this.peerKey.trim()
         if (native.validateKey(entry.publicKey) !== 0) {
-          this.notify('请填写对方设备的完整公钥。', true)
+          this.notify(tr('请填写对方设备的完整公钥。'), true)
           return undefined
         }
       }
     }
     if (this.method !== CtrlMethod.Lan && !/^[a-zA-Z0-9_-]{1,32}$/.test(entry.peerId)) {
-      this.notify('请填写有效的目标设备 ID。', true)
+      this.notify(tr('请填写有效的目标设备 ID。'), true)
       return undefined
     }
     return entry
   }
 
   private async saveBookmark(): Promise<void> {
-    if (!this.book) { this.notify('本地存储不可用。', true); return }
+    if (!this.book) { this.notify(tr('本地存储不可用。'), true); return }
     if (this.saving) { return }
     const entry = this.destination()
     if (!entry) { return }
     entry.name = this.bookmarkName.trim()
-    if (!entry.name) { this.notify('请填写设备名称。', true); return }
+    if (!entry.name) { this.notify(tr('请填写设备名称。'), true); return }
     const list = this.bookmarks.filter((item: PeerBookmark) => item.name !== entry.name)
-    if (list.length >= 40) { this.notify('最多保存 40 台设备，请先移除一台。', true); return }
+    if (list.length >= 40) { this.notify(tr('最多保存 40 台设备，请先移除一台。'), true); return }
     list.unshift(entry)
     this.getUIContext().getFocusController().clearFocus()
     this.saving = true
@@ -414,8 +426,8 @@ export struct ControllerPanel {
       this.bookmarks = list
       this.bookmarkName = ''
       this.showSave = false
-      this.notify('已收藏「' + entry.name + '」。')
-    } catch { this.notify('保存设备书签失败。', true) }
+      this.notify(tr('已收藏「') + entry.name + tr('」。'))
+    } catch { this.notify(tr('保存设备书签失败。'), true) }
     finally { this.saving = false }
   }
 
@@ -426,14 +438,14 @@ export struct ControllerPanel {
       if (!this.book) { throw new Error('No local storage') }
       this.controllerId = await this.book.controllerId()
     } catch {
-      this.notify('无法准备本机主控 ID，请检查应用存储后重试。', true)
+      this.notify(tr('无法准备本机主控 ID，请检查应用存储后重试。'), true)
     } finally { this.loadingId = false }
   }
 
   private startConnect(): void {
     if (this.state.phase !== CtrlPhase.Idle) { return }
     if (this.method === CtrlMethod.Lan && !this.confirmedLan) {
-      this.notify('请先确认位于可信的局域网内。', true); return
+      this.notify(tr('请先确认位于可信的局域网内。'), true); return
     }
     const target = this.destination()
     if (!target) { return }
@@ -443,21 +455,21 @@ export struct ControllerPanel {
     const key = useRelay ? this.profile.key.trim() : target.publicKey
     if (useRelay && native.validateServer(addr, relay, key) !== 0) {
       this.editingServer = true
-      this.notify('使用设备 ID 连接时，请填写自建服务器地址和公钥。', true)
+      this.notify(tr('使用设备 ID 连接时，请填写自建服务器地址和公钥。'), true)
       return
     }
-    const pw = this.unattended ? this.password.trim().replace(/[\s-]/g, '').toLowerCase() : this.password
+    this.failedStep = -1
+    const pw = this.unattended ? this.password.replace(/[\s-]/g, '') : this.password
     if (this.unattended && (!this.controllerId ||
-      !/^[23456789abcdefghijkmnpqrstuvwxyz]{6}$/.test(pw))) {
-      this.notify('无人值守需要本机主控 ID 和 6 位访问码。', true)
+      !/^[0-9]{6}$/.test(pw))) {
+      this.notify(tr('无人值守需要本机主控 ID 和 6 位数字访问码。'), true)
       return
     }
 
     this.readOnly = this.startReadOnly
-    this.clipEnabled = false
+    this.clipEnabled = this.unattended
     this.tool = SessionTool.None
     this.receivedClip = ''
-    this.clipCompose = ''
     this.quickText = ''
     this.peerLabel = ''
     this.frameGen = 0
@@ -486,7 +498,7 @@ export struct ControllerPanel {
     native.setRenderPath(this.renderPath)
     const rc = native.connect(
       this.method, addr, relay, key, target.peerId, pw, this.unattended ? this.controllerId : '',
-      this.decoderPref, this.readOnly, false
+      this.decoderPref, this.readOnly, this.clipEnabled
     )
     if (rc !== 0) {
       this.notify(reason(rc), true)
@@ -518,7 +530,7 @@ export struct ControllerPanel {
     this.textFocused = false
     this.tool = SessionTool.None
     this.clipEnabled = false
-    this.clipCompose = ''
+    this.sync.stop()
     this.receivedClip = ''
     this.quickText = ''
     this.peerLabel = ''
@@ -548,7 +560,7 @@ export struct ControllerPanel {
     this.rawState = next
     if (next.phase === CtrlPhase.Ended || next.phase === CtrlPhase.Failed || next.phase === CtrlPhase.Idle) {
       const msg = this.unattended && next.error === 10 ?
-        '主控 ID 或访问码不匹配。请先和机主核对，累计 5 次失败将结束授权。' : reason(next.error)
+        tr('主控 ID 或访问码不匹配。请先和机主核对，累计 5 次失败将结束授权。') : reason(next.error)
       if (next.phase === CtrlPhase.Failed) { this.failedStep = this.connectionStep() }
       this.stopSession(msg, next.phase === CtrlPhase.Failed)
       return
@@ -556,25 +568,29 @@ export struct ControllerPanel {
 
     const prev = this.state
     const now = Date.now()
+    if ((next.phase !== CtrlPhase.Streaming || !this.clipEnabled || next.clipPerm !== 1 ||
+      next.encrypted !== 1 || next.clipboard !== 1) && (this.syncMode !== SyncMode.Off || this.syncInfo)) {
+      this.sync.stop()
+    }
     if (next.phase === CtrlPhase.Streaming) {
       if (prev.phase !== CtrlPhase.Streaming) {
         this.showBar()
         this.peerLabel = native.text(CtrlField.PeerLabel)
         this.notify('')
       }
-      if (next.text === 1) {
+      if (next.text === 1 && this.clipEnabled && next.clipPerm !== 0) {
         const text = native.text(CtrlField.ReceivedText)
         if (text.length > 0) {
           this.receivedClip = text
-          this.notify('收到对方发来的文本，可点击「复制」写入本机剪贴板。')
+          this.applyRemoteClip(text)
         }
       } else if (next.text < 0 && prev.text >= 0) {
-        this.notify('已跳过过长或不支持的剪贴板内容。', true)
+        this.notify(tr('已跳过过长或不支持的剪贴板内容。'), true)
       }
       if (next.clipPerm === 0 && prev.clipPerm !== 0 && this.clipEnabled) {
         this.clipEnabled = false
+        this.sync.stop()
         this.receivedClip = ''
-        this.clipCompose = ''
         native.setOptions(this.readOnly, false)
       }
 
@@ -678,7 +694,7 @@ export struct ControllerPanel {
             // Do NOT advance lastSeq on conversion failure.
             this.frameBuf = undefined
             native.reportUiSubmit(false)
-            this.notify('解码画面转换失败。', true)
+            this.notify(tr('解码画面转换失败。'), true)
           }
         }
       }
@@ -704,7 +720,7 @@ export struct ControllerPanel {
         } catch {
           this.frameBuf = undefined
           native.reportUiSubmit(false)
-          this.notify('解码画面转换失败。', true)
+          this.notify(tr('解码画面转换失败。'), true)
         }
       }
     }
@@ -717,6 +733,7 @@ export struct ControllerPanel {
       this.barTimer = setTimeout(() => {
         this.barVisible = false
         this.qualityTip = false
+        if (!this.textFocused) { this.focusViewport() }
       }, 3000)
     }
   }
@@ -732,7 +749,6 @@ export struct ControllerPanel {
       const next = !this.fullScreen
       await win.setWindowLayoutFullScreen(next)
       if (epoch !== this.generation) {
-        if (!this.textFocused) { this.focusViewport() }
         if (next) { await win.setWindowLayoutFullScreen(false) }
         return
       }
@@ -745,7 +761,7 @@ export struct ControllerPanel {
       if (next) { this.barVisible = false } else { this.showBar() }
       this.focusViewport()
     } catch {
-      this.notify('无法切换全屏，请检查窗口状态。', true)
+      this.notify(tr('无法切换全屏，请检查窗口状态。'), true)
     } finally { this.changingWindow = false }
   }
 
@@ -792,49 +808,63 @@ export struct ControllerPanel {
   }
 
   private controlBadge(): string {
-    if (this.readOnly) { return '本机只读' }
-    if (this.state.kbPerm === 0) { return '远端只读' }
-    return '可控制'
+    if (this.readOnly) { return tr('本机只读') }
+    if (this.state.kbPerm === 0) { return tr('远端只读') }
+    return tr('可控制')
   }
 
   private toggleReadOnly(): void {
     if (this.unattended && this.readOnly) { return }
     if (!native.setOptions(!this.readOnly, this.clipEnabled)) {
-      this.notify('无法更改控制权限，请检查连接状态。', true)
+      this.notify(tr('无法更改控制权限，请检查连接状态。'), true)
       return
     }
     this.readOnly = !this.readOnly
     if (this.readOnly) { this.releaseButtons() }
-    this.notify(this.unattended ? '本次授权已改为只读。恢复操作需由机主重新授权。' :
-      (this.readOnly ? '已切换为只读模式。' : '已解除本机只读限制。'))
+    this.notify(this.unattended ? tr('本次授权已改为只读。恢复操作需由机主重新授权。') :
+      (this.readOnly ? tr('已切换为只读模式。') : tr('已解除本机只读限制。')))
   }
 
   private toggleClipChannel(): void {
-    if (this.state.encrypted !== 1) {
-      this.notify('未加密局域网直连不支持剪贴板。', true); return
-    }
     if (!native.setOptions(this.readOnly, !this.clipEnabled)) {
-      this.notify('无法更改剪贴板设置，请检查连接状态。', true)
+      this.notify(tr('无法更改剪贴板设置，请检查连接状态。'), true)
       return
     }
     this.clipEnabled = !this.clipEnabled
     if (!this.clipEnabled) {
+      this.sync.stop()
       this.receivedClip = ''
-      this.clipCompose = ''
     }
-    this.notify(this.clipEnabled ? (this.state.clipPerm === 0 ? '本机已允许，请等待对方开启文本交换。' :
-      '已开启加密文本剪贴板交换。') : '已关闭剪贴板交换并清空暂存文本。')
+    this.notify(this.clipEnabled ? (this.state.clipPerm === 0 ? tr('本机已允许，请等待对方开启文本交换。') :
+      tr('已开启文本交换，可手动发送。')) : tr('已关闭剪贴板交换并清空暂存文本。'))
+  }
+
+  private toggleSync(): void {
+    if (this.syncMode !== SyncMode.Off) {
+      this.sync.stop()
+      return
+    }
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.sync.enable(ctx)
+  }
+
+  private async applyRemoteClip(value: string): Promise<void> {
+    const epoch = this.generation
+    try {
+      await writeLocalText(value)
+    } catch {
+      if (epoch === this.generation) { this.notify(tr('无法自动写入本机剪贴板。'), true) }
+    }
   }
 
   private async copyToSystem(value: string): Promise<void> {
     if (!value) { return }
     const epoch = this.generation
     try {
-      const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value)
-      await pasteboard.getSystemPasteboard().setData(data)
-      if (epoch === this.generation) { this.notify('已复制到本机剪贴板。') }
+      await writeLocalText(value)
+      if (epoch === this.generation) { this.notify(tr('已复制到本机剪贴板。')) }
     } catch {
-      if (epoch === this.generation) { this.notify('写入本机剪贴板失败。', true) }
+      if (epoch === this.generation) { this.notify(tr('写入本机剪贴板失败。'), true) }
     }
   }
 
@@ -929,6 +959,7 @@ export struct ControllerPanel {
   }
 
   private handleVideoKey(ev: KeyEvent): void {
+    if (this.handleFullScreenKey(ev)) { return }
     if (this.textFocused || !this.canControl()) { return }
     const down = ev.type === KeyType.Down
     const mask = modifierMask(ev)
@@ -947,18 +978,17 @@ export struct ControllerPanel {
     if (!this.canControl() || !this.quickText) { return }
     if (native.sendText(this.quickText)) {
       this.quickText = ''
-      this.notify('已发送快捷文本。')
+      this.notify(tr('已发送快捷文本。'))
     } else {
-      this.notify('发送文本失败，请检查控制权限。', true)
+      this.notify(tr('发送文本失败，请检查控制权限。'), true)
     }
   }
 
   private sendCtrlAltDel(): void {
     if (!this.canControl()) { return }
     native.sendKeyControl(100, true, 0)
-    this.notify('已发送 Ctrl+Alt+Del。')
+    this.notify(tr('已发送 Ctrl+Alt+Del。'))
   }
-    if (this.handleFullScreenKey(ev)) { return }
 
   @Builder
   EmptyHeader() {}
@@ -966,33 +996,33 @@ export struct ControllerPanel {
   @Builder
   ControllerIdentity() {
     Column({ space: 8 }) {
-      Text('本机主控 ID').fontSize(14).fontColor(BODY)
+      Text(tr('本机主控 ID')).fontSize(14).fontColor(BODY)
       Row({ space: 8 }) {
-        Text(this.controllerId || (this.loadingId ? '正在准备…' : '暂不可用'))
+        Text(formatControllerId(this.controllerId) || (this.loadingId ? tr('正在准备…') : tr('暂不可用')))
           .fontSize(21).fontColor(INK).fontWeight(FontWeight.Bold).layoutWeight(1)
           .wordBreak(WordBreak.BREAK_ALL)
         if (this.controllerId.length > 0) {
-          TextAction({ label: '复制', icon: $r('app.media.ic_clipboard'),
+          TextAction({ label: tr('复制'), icon: $r('app.media.ic_clipboard'),
             onPress: () => { this.copyToSystem(this.controllerId) } })
         } else if (!this.loadingId) {
-          TextAction({ label: '重试', onPress: () => { this.prepareControllerId() } })
+          TextAction({ label: tr('重试'), onPress: () => { this.prepareControllerId() } })
         }
       }.width('100%')
-      PanelNote({ text: '把主控 ID 告诉机主。对方开启值守后，使用本轮访问码连接。' })
+      PanelNote({ text: tr('把主控 ID 告诉机主。对方开启值守后，使用本轮访问码连接。') })
     }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor(BANNER_START).borderRadius(14)
   }
 
   @Builder
   ConnectionOptions() {
     Column({ space: 12 }) {
-      Text('连接方式').fontSize(14).fontColor(BODY)
-      ChoiceBar({ labels: ['自动识别', '局域网', '公钥直连', '自建中继'],
+      Text(tr('连接方式')).fontSize(14).fontColor(BODY)
+      ChoiceBar({ labels: [tr('自动识别'), ...METHODS],
         selected: this.automatic ? 0 : this.method + 1,
         onSelect: (index: number) => { this.setMode(index - 1, index === 0) } })
       if (this.automatic) {
-        PanelNote({ text: '输入 IP 地址默认使用局域网直连，设备 ID 使用自建中继；如需无服务器加密请选「公钥直连」。' })
+        PanelNote({ text: tr('输入 IP 地址默认使用局域网直连，设备 ID 使用自建中继；如需无服务器加密请选「公钥直连」。') })
       }
-      Text('视频解码').fontSize(14).fontColor(BODY).margin({ top: 4 })
+      Text(tr('视频解码')).fontSize(14).fontColor(BODY).margin({ top: 4 })
       ChoiceBar({ labels: DECODERS, selected: this.decoderPref,
         onSelect: (index: number) => { this.decoderPref = index } })
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1005,33 +1035,33 @@ export struct ControllerPanel {
       Column() {
         Row({ space: 8 }) {
           Column() {
-            DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.layout.tiny,
-              hint: this.automatic ? '设备 ID 或 IP 地址' : (this.method === CtrlMethod.Relay ? '目标设备 ID' : 'IP 地址或 IP:端口'),
+            DeskField({ label: tr('对方设备'), value: this.target, limit: 32, dense: this.layout.tiny,
+              hint: this.automatic ? tr('设备 ID 或 IP 地址') : (this.method === CtrlMethod.Relay ? tr('目标设备 ID') : tr('IP 地址或 IP:端口')),
               onEdit: (v: string) => {
                 // Recreating the form after a call can echo its initial text.
                 if (v !== this.target) { this.selectTarget(v) }
               } })
           }.layoutWeight(1)
           if (this.automatic && this.target.trim()) {
-            Text(this.method === CtrlMethod.Lan ? '自动 · 局域网' : '自动 · 自建中继')
+            Text(this.method === CtrlMethod.Lan ? tr('自动 · 局域网') : tr('自动 · 自建中继'))
               .fontSize(13).fontColor(TEAL).backgroundColor(SOFT).borderRadius(8)
               .padding({ left: 8, right: 8, top: 6, bottom: 6 })
           }
         }.width('100%').alignItems(VerticalAlign.Bottom)
       }.width((!this.layout.narrow || this.layout.short) ? '53%' : '100%')
       Column() {
-        DeskField({ fieldId: 'connection-code', label: this.unattended ? '访问码' : '连接码', value: this.password, dense: this.layout.tiny,
-          kind: InputType.Password,
-          hint: this.unattended ? '6 位访问码' : (this.layout.tiny ? '连接码' : '连接码或访问密码'),
+        DeskField({ fieldId: 'connection-code', label: this.unattended ? tr('访问码') : tr('连接码'), value: this.password, dense: this.layout.tiny,
+          kind: this.unattended ? InputType.NUMBER_PASSWORD : InputType.Password,
+          hint: this.unattended ? tr('6 位数字访问码') : (this.layout.tiny ? tr('连接码') : tr('连接码或访问密码')),
           onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
       }.width((!this.layout.narrow || this.layout.short) ? '44.5%' : '100%').margin({ top: (!this.layout.narrow || this.layout.short) ? 0 : 14 })
     }.width('100%')
     if (this.method === CtrlMethod.Lan) {
       LanConfirmation({ accepted: $confirmedLan, dense: this.layout.tiny })
     } else if (this.method === CtrlMethod.Pinned) {
-      DeskField({ label: '目标设备 ID', value: this.peerId, hint: '对方显示的设备 ID', limit: 32,
+      DeskField({ label: tr('目标设备 ID'), value: this.peerId, hint: tr('对方显示的设备 ID'), limit: 32,
         onEdit: (v: string) => { this.peerId = v } })
-      DeskField({ label: '设备公钥', value: this.peerKey, hint: '对方设备的 Ed25519 公钥', limit: 64,
+      DeskField({ label: tr('设备公钥'), value: this.peerKey, hint: tr('对方设备的 Ed25519 公钥'), limit: 64,
         onEdit: (v: string) => { this.peerKey = v } })
     } else if (this.target.trim() || !this.automatic || this.showOptions || this.editingServer) {
       ServerSettings({ profile: $profile, profiles: $servers, expanded: $editingServer, book: this.book,
@@ -1043,10 +1073,10 @@ export struct ControllerPanel {
   SaveDevice() {
     Row({ space: 10 }) {
       Column() {
-        DeskField({ value: this.bookmarkName, hint: '设备名称', limit: 24,
+        DeskField({ value: this.bookmarkName, hint: tr('设备名称'), limit: 24,
           onEdit: (v: string) => { this.bookmarkName = v }, onDone: () => { this.saveBookmark() } })
       }.layoutWeight(1)
-      DeskButton({ label: '保存', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M, ready: !this.saving,
+      DeskButton({ label: tr('保存'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M, ready: !this.saving,
         onPress: () => { this.saveBookmark() } })
     }.width('100%')
   }
@@ -1054,11 +1084,11 @@ export struct ControllerPanel {
   @Builder
   Actions() {
     Row({ space: 6 }) {
-      DeskCheck({ checked: this.startReadOnly, label: '仅观看',
+      DeskCheck({ checked: this.startReadOnly, label: tr('仅观看'),
         onToggle: (value: boolean) => { this.startReadOnly = value } })
-      Text('仅观看').fontSize(14).fontColor(BODY).onClick(() => { this.startReadOnly = !this.startReadOnly })
+      Text(tr('仅观看')).fontSize(14).fontColor(BODY).onClick(() => { this.startReadOnly = !this.startReadOnly })
       if (this.target.trim() || this.showSave) {
-        TextAction({ label: this.showSave ? '取消收藏' : '收藏设备', icon: $r('app.media.ic_device_bookmark'),
+        TextAction({ label: this.showSave ? tr('取消收藏') : tr('收藏设备'), icon: $r('app.media.ic_device_bookmark'),
           onPress: () => { this.showSave = !this.showSave } })
       }
       Blank()
@@ -1071,7 +1101,7 @@ export struct ControllerPanel {
 
   @Builder
   ConnectButton() {
-    MainAction({ label: this.startReadOnly ? '开始观看' : '开始远控', dense: this.layout.tiny,
+    MainAction({ label: this.startReadOnly ? tr('开始观看') : tr('开始远控'), dense: this.layout.tiny,
       ready: !this.loadingId && (!this.unattended || !!this.controllerId) && (this.method !== CtrlMethod.Lan || this.confirmedLan),
       onPress: () => { this.startConnect() } })
   }
@@ -1080,7 +1110,7 @@ export struct ControllerPanel {
   Favorites() {
     Column({ space: 10 }) {
       Divider().color(LINE).margin({ bottom: 10 })
-      Text('常用设备').fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
+      Text(tr('常用设备')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
       ForEach(this.bookmarks.slice(0, 6), (item: PeerBookmark) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
@@ -1088,11 +1118,11 @@ export struct ControllerPanel {
             Column({ space: 4 }) {
               Text(item.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-              Text(METHODS[item.method] + '  ·  ' + (item.peerId || item.address)).fontSize(13).fontColor(MUTED)
+              Text(tr(METHODS[item.method]) + '  ·  ' + (item.peerId || item.address)).fontSize(13).fontColor(MUTED)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }.hoverEffect(HoverEffect.Highlight)
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).layoutWeight(1).alignItems(HorizontalAlign.Start)
-            Text('填入').fontSize(14).fontColor(TEAL)
+            Text(tr('填入')).fontSize(14).fontColor(TEAL)
           }.width('100%').padding({ left: 14, right: 14 })
         }.hoverEffect(HoverEffect.Highlight)
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).width('100%').height(64).borderRadius(10).backgroundColor(WASH)
@@ -1108,14 +1138,14 @@ export struct ControllerPanel {
       else { this.homeHeader() }
       Column({ space: this.layout.tiny ? 6 : (this.layout.short ? 8 : 16) }) {
         Row({ space: 8 }) {
-          Text('控制远端').fontSize(this.layout.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
-          TextAction({ label: this.showOptions ? '收起设置' : '连接设置', color: this.showOptions ? TEAL : BODY,
+          Text(tr('控制远端')).fontSize(this.layout.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
+          TextAction({ label: this.showOptions ? tr('收起设置') : tr('连接设置'), color: this.showOptions ? TEAL : BODY,
             icon: $r('app.media.ic_diagnostics'), onPress: () => { this.showOptions = !this.showOptions } })
         }.width('100%')
         if (this.showOptions) { this.ConnectionOptions() }
         this.Credentials()
         if (this.unattended && this.startReadOnly) {
-          PanelNote({ text: '仅观看会收回本轮值守的键鼠权限。恢复操作需要机主重新授权。' })
+          PanelNote({ text: tr('仅观看会收回本轮值守的键鼠权限。恢复操作需要机主重新授权。') })
         }
         if (this.showSave) { this.SaveDevice() }
         if (this.failedStep >= 0 && this.error) {
@@ -1129,11 +1159,11 @@ export struct ControllerPanel {
   }
 
   private connectionSteps(): string[] {
-    const steps: string[] = [this.method === CtrlMethod.Relay ? '连接服务器' : '连接设备']
-    if (this.method !== CtrlMethod.Lan) { steps.push('加密握手') }
-    steps.push('验证')
-    if (!this.unattended) { steps.push('等待同意') }
-    steps.push('首帧')
+    const steps: string[] = [this.method === CtrlMethod.Relay ? tr('连接服务器') : tr('连接设备')]
+    if (this.method !== CtrlMethod.Lan) { steps.push(tr('加密握手')) }
+    steps.push(tr('验证'))
+    if (!this.unattended) { steps.push(tr('等待同意')) }
+    steps.push(tr('首帧'))
     return steps
   }
 
@@ -1142,9 +1172,9 @@ export struct ControllerPanel {
     if (phase === CtrlPhase.Connecting || phase === CtrlPhase.Idle) { return 0 }
     const steps = this.connectionSteps()
     if (phase === CtrlPhase.Streaming) { return steps.length - 1 }
-    if (phase === CtrlPhase.WaitingApproval && !this.unattended) { return steps.indexOf('等待同意') }
+    if (phase === CtrlPhase.WaitingApproval && !this.unattended) { return steps.indexOf(tr('等待同意')) }
     if (phase === CtrlPhase.Handshaking && this.method !== CtrlMethod.Lan) { return 1 }
-    return steps.indexOf('验证')
+    return steps.indexOf(tr('验证'))
   }
 
   @Builder
@@ -1152,26 +1182,26 @@ export struct ControllerPanel {
     Column({ space: 16 }) {
       StepFlow({ labels: this.connectionSteps(), current: this.connectionStep() })
       LoadingProgress().width(36).height(36).color(TEAL)
-      PanelHeading({ text: this.state.phase === CtrlPhase.Streaming ? '等待远端首帧' :
+      PanelHeading({ text: this.state.phase === CtrlPhase.Streaming ? tr('等待远端首帧') :
         this.unattended && this.state.phase === CtrlPhase.Authenticating ?
-        '正在验证主控 ID 和访问码' : PHASES[this.state.phase] })
-      Text(this.state.phase === CtrlPhase.WaitingApproval ? '请等待对方同意共享屏幕。' : this.target)
+        tr('正在验证主控 ID 和访问码') : tr(PHASES[this.state.phase]) })
+      Text(this.state.phase === CtrlPhase.WaitingApproval ? tr('请等待对方同意共享屏幕。') : this.target)
         .fontSize(15).fontColor(MUTED).textAlign(TextAlign.Center).wordBreak(WordBreak.BREAK_ALL)
       Row({ space: 12 }) {
         Row({ space: 5 }) {
           Image(this.state.encrypted === 1 ? $r('app.media.ic_shield_lock') : $r('app.media.ic_warning'))
             .width(14).height(14)
             .colorFilter(iconTint(this.getUIContext(), this.state.encrypted === 1 ? TEAL : WARNING))
-          Text(this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion :
-            (this.method === CtrlMethod.Lan ? '未加密直连' : '等待加密握手'))
+          Text(this.state.encrypted === 1 ? tr('端到端加密 · KX v') + this.state.kxVersion :
+            (this.method === CtrlMethod.Lan ? tr('未加密直连') : tr('等待加密握手')))
             .fontSize(13).fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         }.padding({ left: 10, right: 10, top: 4, bottom: 4 }).borderRadius(8)
           .backgroundColor(this.state.encrypted === 1 ? SOFT : WARNING_SOFT)
           .alignItems(VerticalAlign.Center)
-        Text(this.state.relay === 1 ? '自建中继' : '直连').fontSize(13).fontColor(MUTED)
+        Text(this.state.relay === 1 ? tr('自建中继') : tr('直连')).fontSize(13).fontColor(MUTED)
       }
-      DeskButton({ label: '取消连接', variant: ButtonVariant.Ghost, buttonSize: ButtonSize.M,
-        onPress: () => { this.stopSession('已取消连接。') } })
+      DeskButton({ label: tr('取消连接'), variant: ButtonVariant.Ghost, buttonSize: ButtonSize.M,
+        onPress: () => { this.stopSession(tr('已取消连接。')) } })
     }.width('100%').padding(this.layout.tiny ? 8 : 24).alignItems(HorizontalAlign.Center)
   }
 
@@ -1191,16 +1221,16 @@ export struct ControllerPanel {
   SessionActions() {
     Row({ space: 6 }) {
       if (!this.unattended || (!this.readOnly && this.state.kbPerm === 1)) {
-        TextAction({ label: this.readOnly ? '解除只读' : '仅观看', icon: $r('app.media.ic_eye_readonly'),
+        TextAction({ label: this.readOnly ? tr('解除只读') : tr('仅观看'), icon: $r('app.media.ic_eye_readonly'),
           color: this.readOnly ? TEAL : BODY, selected: this.readOnly, onPress: () => { this.toggleReadOnly() } })
       }
-      TextAction({ label: '剪贴板', icon: $r('app.media.ic_clipboard'), color: this.clipEnabled ? TEAL : BODY,
+      TextAction({ label: tr('剪贴板'), icon: $r('app.media.ic_clipboard'), color: this.clipEnabled ? TEAL : BODY,
         selected: this.tool === SessionTool.Clipboard, onPress: () => { this.toggleTool(SessionTool.Clipboard) } })
-      TextAction({ label: '快捷输入', icon: $r('app.media.ic_keyboard_control'), color: BODY,
+      TextAction({ label: tr('快捷输入'), icon: $r('app.media.ic_keyboard_control'), color: BODY,
         selected: this.tool === SessionTool.Keyboard, onPress: () => { this.toggleTool(SessionTool.Keyboard) } })
-      TextAction({ label: this.fullScreen ? '退出全屏' : '全屏', color: BODY,
+      TextAction({ label: this.fullScreen ? tr('退出全屏') : tr('全屏'), color: BODY,
         onPress: () => { this.toggleFullScreen() } })
-      TextAction({ label: '详情', icon: $r('app.media.ic_diagnostics'), color: BODY,
+      TextAction({ label: tr('详情'), icon: $r('app.media.ic_diagnostics'), color: BODY,
         selected: this.tool === SessionTool.Details, onPress: () => { this.toggleTool(SessionTool.Details) } })
     }
   }
@@ -1211,7 +1241,7 @@ export struct ControllerPanel {
       Row({ space: 8 }) {
         Image(this.state.encrypted === 1 ? $r('app.media.ic_shield_lock') : $r('app.media.ic_warning'))
           .width(17).height(17).colorFilter(iconTint(this.getUIContext(), this.state.encrypted === 1 ? TEAL : WARNING))
-        Text(this.state.encrypted === 1 ? '已加密' : '未加密').fontSize(13)
+        Text(this.state.encrypted === 1 ? tr('已加密') : tr('未加密')).fontSize(13)
           .fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         Text(this.controlBadge()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(BODY)
         if (!this.layout.compact) {
@@ -1223,11 +1253,11 @@ export struct ControllerPanel {
         }
         Circle().width(10).height(10)
           .fill(this.state.rttMs < 0 ? MUTED : (this.state.rttMs < 80 ? GOOD : (this.state.rttMs < 200 ? FAIR : POOR)))
-          .accessibilityText('连接质量')
+          .accessibilityText(tr('连接质量'))
           .onHover((hover: boolean) => { this.qualityTip = hover })
-          .bindPopup(this.qualityTip, { message: (this.state.rttMs < 0 ? '等待探测' : this.state.rttMs + ' ms') +
+          .bindPopup(this.qualityTip, { message: (this.state.rttMs < 0 ? tr('等待探测') : this.state.rttMs + ' ms') +
             ' · ' + this.submitFps + ' FPS · ' + this.rate + ' Mbps', placement: Placement.Bottom })
-        ConfirmButton({ label: '断开', onConfirm: () => { this.stopSession('已断开连接。') } })
+        ConfirmButton({ label: tr('断开'), onConfirm: () => { this.stopSession(tr('已断开连接。')) } })
       }.width('100%')
       if (this.layout.compact) {
         Scroll() {
@@ -1245,40 +1275,37 @@ export struct ControllerPanel {
   ClipDrawer() {
     Column({ space: 8 }) {
       Row({ space: 8 }) {
-        Text('加密文本剪贴板').fontSize(14).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
-        Text(this.state.clipPerm === 0 ? '对方未开启剪贴板' : (this.clipEnabled ? '已开启' : '未开启'))
+        Text(this.state.encrypted === 1 ? tr('加密文本剪贴板') : tr('文本剪贴板 · 未加密'))
+          .fontSize(14).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
+        Text(this.state.clipPerm === 0 ? tr('对方未开启剪贴板') : (this.clipEnabled ? tr('已开启') : tr('未开启')))
           .fontSize(12).fontColor(MUTED)
-        Button(this.clipEnabled ? '关闭交换' : '开启交换').height(30).fontSize(12)
-          .backgroundColor(SOFT).fontColor(TEAL)
-          .onClick(() => { this.toggleClipChannel() })
+        DeskButton({ label: this.clipEnabled ? tr('关闭交换') : tr('开启交换'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.S,
+          onPress: () => { this.toggleClipChannel() } })
       }.width('100%')
       if (this.clipEnabled && this.state.clipPerm !== 0) {
+        ClipSyncControls({ mode: this.syncMode, info: this.syncInfo,
+          encrypted: this.state.encrypted === 1 && this.state.clipPerm === 1,
+          onToggle: () => { this.toggleSync() } })
         Row({ space: 8 }) {
-          PasteTextButton({ onPaste: (text: string) => { this.clipCompose = text },
-            onError: (message: string) => { this.notify(message, true) } })
-          TextInput({ text: this.clipCompose, placeholder: '输入或粘贴文本（上限 8 KiB）' })
-            .layoutWeight(1).height(34).fontSize(13).maxLength(8192).backgroundColor(WASH).borderRadius(8)
-            .onFocus(() => { this.textFocused = true })
-            .onBlur(() => { this.textFocused = false })
-            .onChange((v: string) => { this.clipCompose = v })
-          Button('发送').height(34).fontSize(12).backgroundColor(TEAL).enabled(this.clipCompose.length > 0)
-            .onClick(() => {
-              if (native.sendClipboard(this.clipCompose)) {
-                this.clipCompose = ''
-                this.notify('文本已加入发送队列。')
+          PasteTextButton({
+            onPaste: (text: string) => {
+              if (native.sendClipboard(text)) {
+                this.notify(tr('已同步本机剪贴板到对方。'))
               } else {
-                this.notify('发送失败，请检查文本长度或对方授权状态。', true)
+                this.notify(tr('发送失败，请检查文本长度或对方授权状态。'), true)
               }
-            })
+            },
+            onError: (message: string) => { this.notify(message, true) }
+          })
+          Text(tr('收到文本自动覆盖本机剪贴板（≤ 8 KiB）。点「粘贴」手动发送。'))
+            .fontSize(12).fontColor(MUTED).layoutWeight(1)
         }.width('100%')
         if (this.receivedClip.length > 0) {
           Row({ space: 8 }) {
             Text(this.receivedClip).fontSize(13).fontColor(BODY).layoutWeight(1).maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Button('复制').height(30).fontSize(12).backgroundColor(SOFT).fontColor(TEAL)
-              .onClick(() => { this.copyToSystem(this.receivedClip) })
-            Button('清除').height(30).fontSize(12).backgroundColor(WASH).fontColor(MUTED)
-              .onClick(() => { this.receivedClip = '' })
+            DeskButton({ label: tr('清除'), variant: ButtonVariant.Ghost, buttonSize: ButtonSize.S,
+              onPress: () => { this.receivedClip = '' } })
           }.width('100%').padding(8).backgroundColor(WASH).borderRadius(8)
         }
       }
@@ -1288,14 +1315,14 @@ export struct ControllerPanel {
   @Builder
   QuickDrawer() {
     Column({ space: 8 }) {
-      TextInput({ text: this.quickText, placeholder: '快捷输入文本（适用于中文/IME 直发）' })
+      TextInput({ text: this.quickText, placeholder: tr('快捷输入文本（适用于中文/IME 直发）') })
         .fontColor(INK).placeholderColor(MUTED)
         .width('100%').height(40).fontSize(14).backgroundColor(WASH).borderRadius(8)
         .onFocus(() => { this.textFocused = true })
         .onBlur(() => { this.textFocused = false })
         .onChange((v: string) => { this.quickText = v })
         .onSubmit(() => { this.sendQuickText() })
-      DeskButton({ label: '发送文本', variant: ButtonVariant.Primary, buttonSize: ButtonSize.S, ready: this.canControl() && this.quickText.length > 0,
+      DeskButton({ label: tr('发送文本'), variant: ButtonVariant.Primary, buttonSize: ButtonSize.S, ready: this.canControl() && this.quickText.length > 0,
         onPress: () => { this.sendQuickText() } })
       DeskButton({ label: 'Ctrl+Alt+Del', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.S, ready: this.canControl(),
         onPress: () => { this.sendCtrlAltDel() } })
@@ -1306,28 +1333,28 @@ export struct ControllerPanel {
   DiagDrawer() {
     Column({ space: 6 }) {
       Row() {
-        Text('连接详情').fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
-        TextAction({ label: '刷新画面', icon: $r('app.media.ic_refresh'), onPress: () => { native.refresh() } })
+        Text(tr('连接详情')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
+        TextAction({ label: tr('刷新画面'), icon: $r('app.media.ic_refresh'), onPress: () => { native.refresh() } })
       }.width('100%')
-      ChoiceBar({ labels: ['适应窗口', '原始 1:1', '填充'], selected: this.zoom,
+      ChoiceBar({ labels: [tr('适应窗口'), tr('原始 1:1'), tr('填充')], selected: this.zoom,
         onSelect: (index: number) => { this.applyZoom(index) } })
       if (this.zoom === ZoomMode.Original) {
-        PanelNote({ text: '按住鼠标中键拖动画面。' })
+        PanelNote({ text: tr('按住鼠标中键拖动画面。') })
       }
-      DetailRow({ label: '传输路径', value: this.state.relay === 1 ? '自建中继 (hbbs + hbbr)' : METHODS[this.method], compact: true })
-      DetailRow({ label: '安全状态', value: this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion : '未加密明文', compact: true })
-      DetailRow({ label: '远端分辨率', value: this.state.width + ' × ' + this.state.height, compact: true })
-      DetailRow({ label: '当前解码器', value: codecLabel(this.state.codec, this.state.decoder), compact: true })
-      DetailRow({ label: '渲染路径', value: this.state.renderPath === 1 ?
-        (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') :
+      DetailRow({ label: tr('传输路径'), value: this.state.relay === 1 ? tr('自建中继 (hbbs + hbbr)') : tr(METHODS[this.method]), compact: true })
+      DetailRow({ label: tr('安全状态'), value: this.state.encrypted === 1 ? tr('端到端加密 · KX v') + this.state.kxVersion : tr('未加密明文'), compact: true })
+      DetailRow({ label: tr('远端分辨率'), value: this.state.width + ' × ' + this.state.height, compact: true })
+      DetailRow({ label: tr('当前解码器'), value: codecLabel(this.state.codec, this.state.decoder), compact: true })
+      DetailRow({ label: tr('渲染路径'), value: this.state.renderPath === 1 ?
+        (this.state.lowLatency === 1 ? tr('Surface 直渲染 · 低延迟') : tr('Surface 直渲染')) :
         (this.state.requestedRenderPath === 1 ?
-          'PixelMap（回退 #' + this.state.renderFallback + '）' : 'PixelMap'), compact: true })
-      DetailRow({ label: '解码帧率 / 提交帧率', value: this.decFps + ' / ' + this.submitFps + ' fps', compact: true })
-      DetailRow({ label: '视频码率', value: this.rate + ' Mbps', compact: true })
-      DetailRow({ label: '网络往返时延', value: this.state.rttMs >= 0 ? this.state.rttMs + ' ms' : '等待探测', compact: true })
-      DetailRow({ label: '收帧 / 解码 / 提交 / 丢弃', value: this.state.rx + ' / ' + this.state.dec + ' / ' + this.state.uiSubmitted + ' / ' + this.state.dropped, compact: true })
-      DetailRow({ label: '解码错误 / 已发输入', value: this.state.decError + ' / ' + this.state.tx, compact: true })
-      DetailRow({ label: '累计接收视频量', value: (this.state.bytes / 1048576).toFixed(2) + ' MiB', compact: true })
+          tr('PixelMap（回退 #') + this.state.renderFallback + tr('）') : 'PixelMap'), compact: true })
+      DetailRow({ label: tr('解码帧率 / 提交帧率'), value: this.decFps + ' / ' + this.submitFps + ' fps', compact: true })
+      DetailRow({ label: tr('视频码率'), value: this.rate + ' Mbps', compact: true })
+      DetailRow({ label: tr('网络往返时延'), value: this.state.rttMs >= 0 ? this.state.rttMs + ' ms' : tr('等待探测'), compact: true })
+      DetailRow({ label: tr('收帧 / 解码 / 提交 / 丢弃'), value: this.state.rx + ' / ' + this.state.dec + ' / ' + this.state.uiSubmitted + ' / ' + this.state.dropped, compact: true })
+      DetailRow({ label: tr('解码错误 / 已发输入'), value: this.state.decError + ' / ' + this.state.tx, compact: true })
+      DetailRow({ label: tr('累计接收视频量'), value: (this.state.bytes / 1048576).toFixed(2) + ' MiB', compact: true })
     }.width('100%').padding(14).backgroundColor(PAPER).borderRadius(12)
   }
 
@@ -1375,7 +1402,7 @@ export struct ControllerPanel {
             .onBlur(() => { this.releaseButtons() })
             .onKeyEvent((ev: KeyEvent) => { this.handleVideoKey(ev) })
         } else {
-          Text('等待远端首帧画面…').fontSize(16).fontColor(CODE_CAPTION)
+          Text(tr('等待远端首帧画面…')).fontSize(16).fontColor(CODE_CAPTION)
         }
       }
       .width('100%')
@@ -1402,7 +1429,7 @@ export struct ControllerPanel {
         Column() {
           Row() {
             Blank()
-            TextAction({ label: '收起', onPress: () => { this.toggleTool(this.tool) } })
+            TextAction({ label: tr('收起'), onPress: () => { this.toggleTool(this.tool) } })
           }.width('100%').padding({ right: 12 })
           Scroll() {
             Column() {

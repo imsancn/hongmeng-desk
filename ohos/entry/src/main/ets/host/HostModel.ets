@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { tr } from '../shared/Language'
 export enum Phase {
   Idle = 0, Registering, Waiting, Authenticating, Pending, Capturing, Sharing, Ended, Failed,
   Setup, Arming, Ready, Reconnecting
@@ -10,9 +11,9 @@ export const PHASES: string[] = ['未开启', '正在准备', '等待连接', '�
   '已结束', '连接失败', '核对访问码', '采屏授权', '待本机开启', '重连等待']
 
 export function timeLeft(seconds: number): string {
-  if (seconds === -1) { return '永久有效' }
+  if (seconds === -1) { return tr('永久有效') }
   if (seconds >= 86400) {
-    return Math.floor(seconds / 86400).toString() + ' 天 ' + timeLeft(seconds % 86400)
+    return Math.floor(seconds / 86400).toString() + tr(' 天 ') + timeLeft(seconds % 86400)
   }
   const min = Math.floor(seconds / 60)
   const sec = seconds % 60
@@ -51,5 +52,5 @@ export function reason(code: number): string {
     '系统已锁屏或熄屏，无人值守已关闭。',
     '无法建立系统锁屏保护，未开启无人值守。请检查设备系统服务或改用逐次确认。'
   ]
-  return code >= 0 && code < messages.length ? messages[code] : '会话已停止，请重新发起邀请。'
+  return code >= 0 && code < messages.length ? tr(messages[code]) : tr('会话已停止，请重新发起邀请。')
 }

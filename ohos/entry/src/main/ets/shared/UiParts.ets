@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { tr } from './Language'
 import { pasteboard } from '@kit.BasicServicesKit'
-import { util } from '@kit.ArkTS'
+import { fitsClipboard, SyncMode } from './ClipboardSync'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, ON_PRIMARY, ON_DANGER, iconTint } from './Colors'
 import { Font, Radius, Space } from './Theme'
 
@@ -73,7 +74,7 @@ export struct ConfirmButton {
   }
 
   build() {
-    DeskButton({ label: this.armed ? '确认' + this.label : this.label, variant: ButtonVariant.Danger,
+    DeskButton({ label: this.armed ? tr('确认') + this.label : this.label, variant: ButtonVariant.Danger,
       buttonSize: ButtonSize.S, onPress: () => { this.press() } })
   }
 }
@@ -107,14 +108,14 @@ export struct PasteTextButton {
       if (!this.active) { return }
       const text = data.hasType(pasteboard.MIMETYPE_TEXT_PLAIN) ? data.getPrimaryText() : ''
       if (!text) {
-        this.onError('剪贴板中没有纯文本。')
-      } else if (text.length > 8192 || util.TextEncoder.create().encodeInto(text).length > 8192) {
-        this.onError('文本超过 8 KiB，请缩短后再发送。')
+        this.onError(tr('剪贴板中没有纯文本。'))
+      } else if (!fitsClipboard(text)) {
+        this.onError(tr('文本超过 8 KiB，请缩短后再发送。'))
       } else {
         this.onPaste(text)
       }
     } catch {
-      if (this.active) { this.onError('读取剪贴板失败，请手动粘贴。') }
+      if (this.active) { this.onError(tr('读取剪贴板失败，请手动粘贴。')) }
     }
   }
 
@@ -122,8 +123,40 @@ export struct PasteTextButton {
     PasteButton()
       .onClick((_event: ClickEvent, result: PasteButtonOnClickResult) => {
         if (result === PasteButtonOnClickResult.SUCCESS) { this.paste() }
-        else { this.onError('未获剪贴板读取许可，请手动粘贴。') }
+        else { this.onError(tr('未获剪贴板读取许可，请手动粘贴。')) }
       })
+  }
+}
+
+@Component
+export struct ClipSyncControls {
+  @Prop mode: SyncMode = SyncMode.Off
+  @Prop info: string = ''
+  @Prop encrypted: boolean = false
+  @Prop host: boolean = false
+  @Prop preparing: boolean = false
+  onToggle: () => void = () => {}
+
+  build() {
+    Column({ space: 6 }) {
+      if (this.encrypted || this.host) {
+        Row({ space: 10 }) {
+          DeskButton({ label: this.mode === SyncMode.Enabled || this.mode === SyncMode.Armed ? tr('停止自动同步') :
+            (this.mode === SyncMode.Requesting ? tr('取消授权请求') : tr('授权自动同步')),
+            buttonSize: ButtonSize.S, variant: this.mode === SyncMode.Enabled ? ButtonVariant.Secondary : ButtonVariant.Primary,
+            onPress: () => { this.onToggle() } })
+          Text(this.info || tr('手动发送')).fontSize(Font.Caption).fontColor(BODY).layoutWeight(1)
+        }.width('100%')
+        Text((this.encrypted ? '' : tr('局域网传输未加密。')) +
+          (this.preparing ? tr('仅首次连接有效，断开即停止。') : tr('仅本次连接有效。')) +
+          (this.host ? tr('新复制的纯文本会自动发给主控，可能包含密码。后台受限时，切回窗口同步最新一条。') :
+            tr('开启后新复制的纯文本将发给对方，可能包含密码。切回窗口时同步最新一条。')))
+          .fontSize(Font.Caption).fontColor(MUTED)
+      } else {
+        Text(tr('未加密连接仅支持手动发送。使用公钥直连或加密中继可开启自动同步。'))
+          .fontSize(Font.Caption).fontColor(MUTED)
+      }
+    }.width('100%').alignItems(HorizontalAlign.Start)
   }
 }
 
@@ -169,12 +202,12 @@ export struct ChoiceBar {
   build() {
     Row({ space: Space.XS }) {
       ForEach(this.labels, (name: string, index: number) => {
-        Button(name, { type: ButtonType.Normal }).deskInteraction()
+        Button(tr(name), { type: ButtonType.Normal }).deskInteraction()
           .layoutWeight(1).fontSize(Font.Body).padding({ left: 3, right: 3 }).height(36).borderRadius(Radius.S)
           .backgroundColor(this.selected === index ? PAPER : Color.Transparent)
           .fontColor(this.selected === index ? TEAL : BODY)
           .fontWeight(this.selected === index ? FontWeight.Bold : FontWeight.Normal)
-          .accessibilityText(name + (this.selected === index ? '，已选中' : ''))
+          .accessibilityText(tr(name) + (this.selected === index ? tr('，已选中') : ''))
           .onClick(() => { if (this.selected !== index) { this.onSelect(index) } })
       }, (name: string, index: number) => index.toString() + ':' + name)
     }.padding(4).borderRadius(11).backgroundColor(WASH).width('100%')
@@ -184,6 +217,7 @@ export struct ChoiceBar {
 @Component
 export struct DeskField {
   @Prop value: string = ''
+  @Prop fieldId: string = ''
   @Prop hint: string = ''
   @Prop label: string = ''
   @Prop limit: number = 128
@@ -199,6 +233,7 @@ export struct DeskField {
         Text(this.label).fontSize(Font.Body).fontColor(BODY).fontWeight(FontWeight.Medium)
       }
       TextInput({ text: this.value, placeholder: this.hint })
+        .id(this.fieldId)
         .type(this.kind).showPasswordIcon(this.kind === InputType.Password || this.kind === InputType.NUMBER_PASSWORD)
         .enableAutoFill(false).maxLength(this.limit).height(this.dense ? 42 : 48).width('100%')
         .fontSize(this.dense ? 14 : 16).fontColor(INK).placeholderColor(MUTED).backgroundColor(PAPER)
@@ -213,7 +248,6 @@ export struct DeskField {
   }
 }
 
-  @Prop fieldId: string = ''
 @Component
 export struct TextAction {
   @Prop label: string = ''
@@ -229,7 +263,6 @@ export struct TextAction {
           Image(this.icon).width(16).height(16).colorFilter(iconTint(this.getUIContext(), this.color))
         }
         Text(this.label).fontSize(Font.Body).fontColor(this.color).fontWeight(FontWeight.Medium)
-        .id(this.fieldId)
       }
     }.height(36).padding({ left: 6, right: 6 }).borderRadius(Radius.S)
       .backgroundColor(this.selected ? SOFT : Color.Transparent).accessibilityText(this.label).deskInteraction()
@@ -269,10 +302,10 @@ export struct LanConfirmation {
 
   build() {
     Row({ space: Space.S }) {
-      DeskCheck({ checked: this.accepted, label: '确认仅在可信局域网内使用',
+      DeskCheck({ checked: this.accepted, label: tr('确认仅在可信局域网内使用'),
         onToggle: (checked: boolean) => { this.accepted = checked } })
-      Text(this.dense ? '屏幕和键鼠未加密，我确认仅在可信局域网使用。' :
-        '屏幕和键鼠数据未加密。我确认仅在可信局域网内使用。')
+      Text(this.dense ? tr('屏幕、键鼠和剪贴板未加密，我确认仅在可信局域网使用。') :
+        tr('屏幕、键鼠和剪贴板数据未加密。我确认仅在可信局域网内使用。'))
         .fontSize(this.dense ? 13 : 14).fontColor(WARNING).lineHeight(21).layoutWeight(1)
         .onClick(() => { this.accepted = !this.accepted })
     }.width('100%').padding(this.dense ? 6 : 10).backgroundColor(WARNING_SOFT).borderRadius(Radius.M)

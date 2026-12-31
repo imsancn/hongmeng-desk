@@ -52,7 +52,30 @@ function Confirm-AppVersion([string]$ProjectRoot, $Identity) {
     }
 }
 
-function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate) {
+function Get-NextAppVersion($Base, [string]$Manifest) {
+    $version = [version]$Base.versionName
+    $code = [long]$Base.versionCode
+    if (Test-Path -LiteralPath $Manifest -PathType Leaf) {
+        $previous = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
+        if ($previous.format -ne 2 -or $previous.bundle -cne $Base.bundleName -or
+            $previous.version -notmatch '^\d+\.\d+\.\d+$' -or $previous.versionCode -lt 10002) {
+            throw "Invalid previous build manifest: $Manifest"
+        }
+        $last = [version]$previous.version
+        if ($last -gt $version) { $version = $last }
+        $code = [Math]::Max($code, [long]$previous.versionCode)
+    }
+    if ($code -ge [int]::MaxValue -or $version.Build -eq [int]::MaxValue) {
+        throw 'App version limit reached.'
+    }
+    return [pscustomobject]@{
+        bundleName = $Base.bundleName
+        versionName = "$($version.Major).$($version.Minor).$($version.Build + 1)"
+        versionCode = $code + 1
+    }
+}
+
+function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate, [string]$BuildCommit = '') {
     $zip = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
         $reader = [IO.StreamReader]::new($zip.GetEntry('module.json').Open())
@@ -64,8 +87,9 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate) {
             $meta.app.minAPIVersion -ne 23 -or $meta.app.targetAPIVersion -ne 23 -or
             $module.name -cne 'entry' -or $module.type -cne 'entry' -or $module.mainElement -cne 'EntryAbility' -or
             @($module.abilities).Count -ne 1 -or $module.abilities[0].name -cne 'EntryAbility' -or
-            @($module.requestPermissions).Count -ne 1 -or $module.extensionAbilities -or
-            $module.requestPermissions[0].name -cne 'ohos.permission.INTERNET' -or
+            @($module.requestPermissions).Count -ne 2 -or $module.extensionAbilities -or
+            @($module.requestPermissions.name) -cnotcontains 'ohos.permission.INTERNET' -or
+            @($module.requestPermissions.name) -cnotcontains 'ohos.permission.READ_PASTEBOARD' -or
             $libs.Count -ne 1 -or $libs[0].FullName -cne 'libs/x86_64/libentry.so') {
             throw "Unexpected package identity, entry, architecture or permissions: $Path"
         }
@@ -75,10 +99,11 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate) {
         $reader = [IO.BinaryReader]::new($abc.Open())
         try { $text = [Text.Encoding]::ASCII.GetString($reader.ReadBytes([int]$abc.Length)) }
         finally { $reader.Dispose() }
-        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','AboutDialog') {
+        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','SettingsPanel','AboutPanel','ClipboardSync','requestPermissionsFromUser') {
             if (!$text.Contains($component)) { throw "Missing ArkTS component $component" }
         }
         if ($BuildDate -and !$text.Contains($BuildDate)) { throw "Missing build date $BuildDate in ArkTS bytecode." }
-        Write-Host 'OK  HMDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET only'
+        if ($BuildCommit -and !$text.Contains($BuildCommit)) { throw "Missing build commit $BuildCommit in ArkTS bytecode." }
+        Write-Host 'OK  OHDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET + user-granted READ_PASTEBOARD'
     } finally { $zip.Dispose() }
 }

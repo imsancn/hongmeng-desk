@@ -29,11 +29,12 @@ fn ready_for(minutes: i32) -> (Host, Zeroizing<String>) {
     let h = host(true);
     h.prepare_unattended(SELECTOR, minutes).unwrap();
     let pw = h.lock().password.clone();
-    assert_eq!(pw.len(), ACCESS_CODE_LEN);
+    assert_eq!(pw.len(), CODE_LEN);
+    assert!(pw.bytes().all(|byte| byte.is_ascii_digit()));
     assert!(!h.approve());
     assert!(!h.activate(false));
     assert!(h.arm());
-    assert!(h.lock().password.is_empty());
+    assert_eq!(h.lock().password.as_str(), pw.as_str());
     assert!(!h.submit(Codec::H264, b"premature", 0, true));
     assert!(!h.activate(true));
     h.capture_started();
@@ -61,13 +62,13 @@ fn valid_selector_and_supported_term_required_for_lan_and_encrypted() {
         ] {
             assert_eq!(h.prepare_unattended(id, 30), Err(Failure::AccessConfig));
         }
-        for minutes in [-2, 0, 31, 600, 10081] {
+        for minutes in [-2, 0, 10081, i32::MAX] {
             assert_eq!(
                 h.prepare_unattended(SELECTOR, minutes),
                 Err(Failure::AccessConfig)
             );
         }
-        for minutes in [30, 120, 480, 1440, 10080, PERMANENT_MINUTES] {
+        for minutes in [1, 30, 31, 120, 480, 600, 1440, 10080, PERMANENT_MINUTES] {
             let h = host(encrypted);
             h.prepare_unattended(SELECTOR, minutes).unwrap();
             assert_eq!(h.lock().phase, Phase::Setup);
@@ -79,12 +80,12 @@ fn valid_selector_and_supported_term_required_for_lan_and_encrypted() {
 
 #[test]
 fn extended_terms_expire_at_the_selected_deadline_and_permanent_survives_reconnect() {
-    for (minutes, days) in [(1440, 1), (10080, 7)] {
+    for minutes in [1, 31, 600, 1440, 10080] {
         let (h, _) = ready_for(minutes);
         assert!(h.activate(false));
         let mut s = h.lock();
         let lease = s.lease.as_mut().unwrap();
-        let term = Duration::from_secs(days * 86400);
+        let term = Duration::from_secs(minutes as u64 * 60);
         assert_eq!(lease.duration, term);
         lease.start = Some((Instant::now(), SystemTime::now() - term));
         drop(s);
@@ -244,11 +245,11 @@ fn until(message: &str, check: impl Fn() -> bool) {
 }
 
 #[test]
-fn invalid_unattended_access_code_lengths_rejected() {
-    for bad_len in [0, 5, 7, 8, 20] {
+fn invalid_unattended_access_codes_rejected() {
+    for code in ["", "12345", "1234567", "12345678", "12345678901234567890", "12a456", "123 45"] {
         let cfg = CtrlConfig {
             mode: CtrlMode::parse(0, "127.0.0.1", "", "", "").unwrap(),
-            password: Zeroizing::new("2".repeat(bad_len)),
+            password: Zeroizing::new(code.to_owned()),
             decoder_pref: 0,
             read_only: true,
             clip_enabled: false,
@@ -266,12 +267,14 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
     let h = Arc::new(host(false));
     h.prepare_unattended(RUSTDESK_ID, 30).unwrap();
     let pw = h.lock().password.clone();
-    assert_eq!(pw.len(), ACCESS_CODE_LEN);
+    assert_eq!(pw.len(), CODE_LEN);
+    assert!(pw.bytes().all(|byte| byte.is_ascii_digit()));
     assert!(h.arm());
     h.capture_started();
     assert!(!h.submit(Codec::H264, b"probe", 0, true));
     assert_eq!(h.lock().phase, Phase::Ready);
-    assert!(!h.lock().authorize_clipboard(true));
+    assert!(h.lock().authorize_clipboard(true));
+    assert!(!h.lock().clipboard);
     assert!(h.activate(true));
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -304,9 +307,23 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
             st.phase == CtrlPhase::Streaming as i32 && st.rx == 1 && h.lock().sent == 1
         });
         assert_eq!(ctrl.status().encrypted, 0);
+        assert!(!h.lock().clipboard);
+        assert!(!ctrl.send_clipboard("未开启"));
         assert!(ctrl.set_options(false, true));
-        assert!(!ctrl.send_clipboard("LAN"));
-        assert!(!h.lock().authorize_clipboard(true));
+        until("LAN clipboard authorized", || ctrl.status().clip_perm == 1);
+        assert!(!ctrl.send_clipboard(&"中".repeat(2731)));
+        assert!(ctrl.send_clipboard("局域网"));
+        until("LAN clipboard received", || h.lock().incoming.is_some());
+        assert_eq!(h.lock().incoming.as_deref().unwrap().as_str(), "局域网");
+        h.lock().outgoing = Some(Zeroizing::new("回复".to_owned()));
+        h.tx_cv.notify_one();
+        until("LAN clipboard reply", || ctrl.status().text == 1);
+        assert_eq!(ctrl.take_incoming_text().unwrap().as_str(), "回复");
+        if n == 2 {
+            assert!(h.lock().authorize_clipboard(false));
+            until("LAN clipboard revoked", || ctrl.status().clip_perm == 0);
+            assert!(!ctrl.send_clipboard("已撤销"));
+        }
         assert_eq!(h.lock().lease.as_ref().unwrap().sessions, n);
         if n == 1 {
             assert!(h.lock().set_input(true));
@@ -320,6 +337,8 @@ fn trusted_lan_unattended_accepts_rustdesk_id_and_reconnects() {
             h.lock().return_to_standby(Failure::None),
             Ok(Duration::from_secs(1))
         );
+        let s = h.lock();
+        assert!(!s.clipboard && s.incoming.is_none() && s.outgoing.is_none());
     }
 
     // Wrong peer ID with valid password must fail and increment denied.
@@ -671,7 +690,7 @@ fn ffi_unattended_r1_r2_r3_loopback_h264_and_vp8_matrix() {
         };
         assert_eq!(rc, 0, "{tag} hm_begin failed");
         let pw = read_text(0);
-        assert_eq!(pw.len(), ACCESS_CODE_LEN);
+        assert_eq!(pw.len(), CODE_LEN);
         let pk_bytes = if method == 1 {
             Some(crypto::decode_rs_pk(&read_text(3)).unwrap())
         } else {
@@ -814,7 +833,15 @@ fn ffi_unattended_r1_r2_r3_loopback_h264_and_vp8_matrix() {
         until("second tx observer fired", || {
             obs.last_epoch.load(Ordering::SeqCst) == e2 && obs.last_tx_ok.load(Ordering::SeqCst) >= 2
         });
-        assert_eq!(extract_video_payload(next_msg(&mut client), codec_id), card2.as_bytes());
+        loop {
+            match next_msg(&mut client) {
+                Body::Misc(_) => continue,
+                video => {
+                    assert_eq!(extract_video_payload(video, codec_id), card2.as_bytes());
+                    break;
+                }
+            }
+        }
 
         // Revocation via screen lock / lease expiry blocks further video writes.
         if method == 0 {

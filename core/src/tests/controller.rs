@@ -60,9 +60,11 @@ fn controller_config_validation() {
 }
 
 #[test]
-fn host_controller_lan_e2e_video_and_input() {
+fn host_controller_lan_e2e_video_input_and_clipboard() {
     let h = make_host(false);
-    let pw = Zeroizing::new(h.lock().password.to_string());
+    // A leading zero must survive the full login exchange.
+    let pw = Zeroizing::new("012345".to_owned());
+    h.lock().password = pw.clone();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let h_worker = Arc::clone(&h);
@@ -78,7 +80,7 @@ fn host_controller_lan_e2e_video_and_input() {
         password: pw,
         decoder_pref: 2,
         read_only: false,
-        clip_enabled: true, // must stay disabled on unencrypted LAN
+        clip_enabled: false,
     })
     .unwrap();
 
@@ -98,6 +100,8 @@ fn host_controller_lan_e2e_video_and_input() {
     let st = ctrl.status();
     assert_eq!(st.encrypted, 0);
     assert_eq!(st.clipboard, 0);
+    assert_eq!(st.clip_perm, 0);
+    assert!(!ctrl.send_clipboard("未开启"));
     assert_eq!(st.codec, CtrlCodec::Vp8 as i32);
     let pkt = ctrl.pop_video().unwrap();
     assert_eq!(pkt.data, b"vp8-keyframe");
@@ -127,6 +131,17 @@ fn host_controller_lan_e2e_video_and_input() {
         }
         got
     });
+
+    assert!(ctrl.set_options(false, true));
+    wait_until("controller opted in", || h.lock().clip_limit == Restriction::None);
+    assert!(!ctrl.send_clipboard("等待被控端授权"));
+    assert!(h.lock().authorize_clipboard(true));
+    wait_until("LAN clipboard enabled", || ctrl.status().clip_perm == 1);
+    exchange_clipboard(&h, &ctrl);
+    assert!(ctrl.set_options(false, false));
+    wait_until("LAN clipboard disabled", || !h.lock().clipboard && ctrl.status().clip_perm == 0);
+    assert!(h.lock().incoming.is_none());
+    assert!(!ctrl.send_clipboard("已关闭"));
 
     ctrl.disconnect();
     assert_eq!(server.join().unwrap(), Ok(()));
@@ -189,16 +204,7 @@ fn host_controller_pinned_kx_v1_h264_clipboard_and_options() {
         let s = ctrl.status();
         s.kb_perm == 1 && s.clip_perm == 1
     });
-    assert!(ctrl.send_clipboard("你好 KaihongOS"));
-    wait_until("host got clipboard", || h.lock().incoming.is_some());
-    assert_eq!(h.lock().incoming.as_deref().map(String::as_str), Some("你好 KaihongOS"));
-
-    h.lock().outgoing = Some(Zeroizing::new("来自被控端".into()));
-    wait_until("ctrl got clipboard", || ctrl.status().text == 1);
-    assert_eq!(
-        ctrl.take_incoming_text().as_deref().map(String::as_str),
-        Some("来自被控端")
-    );
+    exchange_clipboard(&h, &ctrl);
 
     // Controller turns on read-only & disables clipboard -> host applies Restriction::Peer.
     assert!(ctrl.set_options(true, false));
@@ -212,6 +218,20 @@ fn host_controller_pinned_kx_v1_h264_clipboard_and_options() {
 
     ctrl.disconnect();
     assert_eq!(server.join().unwrap(), Ok(()));
+}
+
+fn exchange_clipboard(h: &Host, ctrl: &CtrlSession) {
+    assert!(ctrl.send_clipboard("你好 KaihongOS"));
+    wait_until("host got clipboard", || h.lock().incoming.is_some());
+    assert_eq!(h.lock().incoming.as_deref().map(String::as_str), Some("你好 KaihongOS"));
+
+    h.lock().outgoing = Some(Zeroizing::new("来自被控端".into()));
+    h.tx_cv.notify_one();
+    wait_until("ctrl got clipboard", || ctrl.status().text == 1);
+    assert_eq!(
+        ctrl.take_incoming_text().as_deref().map(String::as_str),
+        Some("来自被控端")
+    );
 }
 
 #[test]

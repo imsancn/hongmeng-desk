@@ -1,10 +1,10 @@
 # 主控端实现说明
 
-在 HMDesk 1.1.0 单包（`org.hmdesk.host`，OpenHarmony API 23、`x86_64`）中，主控角色作为 `libentry.so` 的 `exports.controller` 子模块与被控角色打包在同一应用内，复用同一份 [core/](../core/) 协议与加密库，并通过导航与原生互斥锁隔离两个运行角色。
+在 OHDesk 1.2.0 单包（`org.hmdesk.host`，OpenHarmony API 23、`x86_64`）中，主控角色作为 `libentry.so` 的 `exports.controller` 子模块与被控角色打包在同一应用内，复用同一份 [core/](../core/) 协议与加密库，并通过导航与原生互斥锁隔离两个运行角色。
 
 ## 角色边界与隔离
 
-- 应用清单仅声明 `ohos.permission.INTERNET`。
+- 应用清单声明 `ohos.permission.INTERNET` 和 `ohos.permission.READ_PASTEBOARD`。
 - `controller_napi.cpp` 不调用屏幕采集或系统输入注入接口；H.264 系统解码器通过 `dlopen` 动态加载 `libnative_media_{core,codecbase,vdec}.so`。
 - `entry.cpp` 在同一 `napi_env` 中分别为 `host` 与 `controller` 绑定独立清理钩子键（`&desktop` 与 `&running`）。
 - 界面层 [Index.ets](../ohos/entry/src/main/ets/pages/Index.ets) 仅在双端原生 `phase === 0` 时允许切换页面，Rust 侧 `START_SESSION` 互斥锁保证 `hm_begin` 与 `ctrl_connect` 无法并发运行。此外，[core/Cargo.toml](../core/Cargo.toml) 仍保留 `--no-default-features --features controller` 独立特性构建能力。
@@ -29,20 +29,20 @@
 
 | 模式 | 入口参数 | 加密与校验 |
 | --- | --- | --- |
-| 局域网直连 (`method=0`) | IPv4 + 端口（默认 `21118`）+ 一次性连接码/密码 | **未加密**，需用户勾选确认可信隔离网；剪贴板强制禁用。兼容原版 Windows RustDesk 1.5.5 IP 直连 |
+| 局域网直连 (`method=0`) | IPv4 + 端口（默认 `21118`）+ 一次性连接码/密码 | **未加密**，需用户勾选确认可信隔离网。剪贴板默认关闭。兼容原版 Windows RustDesk 1.5.5 IP 直连 |
 | 公钥直连 (`method=1`) | IPv4 + 端口 + 设备 ID + 设备 Ed25519 公钥 + 连接码 | 强制等待 `SignedId`，严格验签且要求 `id` 匹配与 `kx_version >= 1`，fail-closed，无明文降级 |
 | 自建中继 (`method=2`) | `hbbs`（默认 `:21116`）+ 可选 `hbbr`（默认 `:21117`）+ 服务器公钥 + 设备 ID + 连接码 | 始终直连本机配置的 `hbbr`（忽略对端回报地址）。兼容 `hbbs 1.1.16` 两种应答（直接含 `uuid` 的 `RelayResponse`，以及 `PunchHoleResponse` → `RequestRelay`）。验证服务器与设备双签名，强制 KX v1 |
 
 - **单通道分帧**：握手、口令挑战应答与正式会话复用同一个 `transport::Channel`，避免 TCP 粘包丢失握手后的首帧密文。
 - **密码清零**：`LoginRequest` 发出后立即对明文密码执行 `zeroize()`；会话结束或关闭剪贴板时立即清空暂存文本。
-- **剪贴板** 逐次确认和无人值守的加密会话均支持。双方同意后可发送 UTF-8 纯文本。上限 8 KiB，接收单帧 `zstd` 压缩文本时限制解压窗口 128 KiB 与输出 8 KiB。点击「粘贴」读取本机剪贴板，点击「复制」写入本机剪贴板。
+- **剪贴板** 逐次确认和无人值守均支持。双方同意后可发送 UTF-8 纯文本。上限 8 KiB，接收单帧 `zstd` 压缩文本时限制解压窗口 128 KiB 与输出 8 KiB。点击「粘贴」手动发送，收到的文本自动写入本机剪贴板。加密会话可在系统授权后按次打开自动发送。
 - **本地存储** 共用 Preferences `host-addresses-v1`，保存手动添加的服务器配置（最多 12 组）、设备书签（最多 40 条）及用户选择无人值守后生成的主控 ID。不保存密码、访问码、会话密钥或剪贴板历史。
 
 ## 连接无人值守被控端
 
-首次进入「无人值守」的「连接值守设备」时，`AddressBook.controllerId` 随机生成并保存带 `ctrl-` 前缀的本机标识。每次连接经 `ctrl_connect` 传给 `CtrlSession::connect_as`，用于 RustDesk `LoginRequest.my_id` 字段。加密连接另用设备 ID 校验对端签名。「远程协助」使用临时主控 ID。切换连接模式或使用其他书签会清空输入框中的口令。
+首次进入「无人值守」的「连接值守设备」时，`AddressBook.controllerId` 生成并保存九位数字主控 ID。旧版 `ctrl-` 标识在首次使用时转换为稳定的数字 ID。界面每三位分组，复制和连接均使用连续数字。每次连接经 `ctrl_connect` 传给 `CtrlSession::connect_as`，用于 RustDesk `LoginRequest.my_id` 字段。加密连接另用设备 ID 校验对端签名。「远程协助」使用临时主控 ID。切换连接模式或使用其他书签会清空输入框中的口令。
 
-主控 ID 是自报的筛选字段。每次连接都须验证本轮 6 位访问码。公钥直连和自建中继还须完成加密握手。局域网直连须手动确认可信网络，画面和键鼠数据未加密。无人值守时键鼠权限从禁用开始，主控等待被控端明确开放。选择「仅观看」会让被控端收回本轮键鼠预授权。加密连接可单独授权剪贴板，主控每次连接后须手动开启。详见[使用步骤](unattended.md)。
+主控 ID 是自报的筛选字段。每次连接都须验证本轮 6 位访问码。公钥直连和自建中继还须完成加密握手。局域网直连须手动确认可信网络，画面、键鼠和剪贴板数据未加密。无人值守时键鼠权限从禁用开始，主控等待被控端明确开放。选择「仅观看」会让被控端收回本轮键鼠预授权。文本交换和自动发送分开授权，自动发送仅限本次加密连接。详见[使用步骤](unattended.md)。
 
 ## 视频解码策略
 

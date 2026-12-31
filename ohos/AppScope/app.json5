@@ -1,9 +1,9 @@
 {
   "app": {
     "bundleName": "org.hmdesk.host",
-    "vendor": "HMDesk",
-    "versionCode": 10100,
-    "versionName": "1.1.0",
+    "vendor": "OHDesk",
+    "versionCode": 10200,
+    "versionName": "1.2.0",
     "description": "$string:app_description",
     "icon": "$media:layered_image",
     "label": "$string:app_name"

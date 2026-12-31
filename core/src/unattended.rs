@@ -11,7 +11,8 @@ use zeroize::Zeroizing;
 #[cfg(test)]
 mod tests;
 
-pub const ACCESS_CODE_LEN: usize = 6;
+use crate::CODE_LEN;
+const MAX_MINUTES: i32 = 7 * 24 * 60;
 const PERMANENT_MINUTES: i32 = -1;
 pub const MAX_DENIED: u32 = 5;
 const MAX_RETRIES: u32 = 8;
@@ -37,7 +38,7 @@ impl Lease {
             return Err(Failure::AccessConfig);
         }
         let duration = match minutes {
-            30 | 120 | 480 | 1440 | 10080 => Duration::from_secs(minutes as u64 * 60),
+            1..=MAX_MINUTES => Duration::from_secs(minutes as u64 * 60),
             PERMANENT_MINUTES => Duration::MAX,
             _ => return Err(Failure::AccessConfig),
         };
@@ -49,7 +50,7 @@ impl Lease {
             duration,
             start: None,
             input_allowed: false,
-            clipboard_allowed: false,
+            clipboard_allowed: true,
             sessions: 0,
             denied: 0,
             last_issue: Failure::None,
@@ -222,7 +223,7 @@ impl Host {
         if s.phase != Phase::Registering || s.lease.is_some() {
             return Err(Failure::Busy);
         }
-        s.password = Self::generate_password::<ACCESS_CODE_LEN>()?;
+        s.password = Self::generate_code()?;
         s.lease = Some(lease);
         // A Surface is bound to one encoder when recording is authorized.
         s.codec = if self.force_vp8 {
@@ -237,15 +238,19 @@ impl Host {
     /// Erase the setup text before asking the OS to start screen capture.
     pub fn arm(&self) -> bool {
         let mut s = self.lock();
-        if s.phase != Phase::Setup || s.remaining().is_zero() || s.password.len() != ACCESS_CODE_LEN
+        if s.phase != Phase::Setup || s.remaining().is_zero() || s.password.len() != CODE_LEN
         {
             return false;
         }
-        let secret = std::mem::take(&mut s.password);
+        let salt = match s.lease.as_ref() {
+            Some(lease) => lease.salt.clone(),
+            None => return false,
+        };
+        let verifier = crypto::password_verifier(&s.password, &salt);
         let Some(lease) = s.lease.as_mut() else {
             return false;
         };
-        lease.verifier = Some(crypto::password_verifier(&secret, &lease.salt));
+        lease.verifier = Some(verifier);
         s.transition(Phase::Arming);
         true
     }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { tr } from '../shared/Language'
 export enum CtrlPhase {
   Idle = 0,
   Connecting,
@@ -45,14 +46,14 @@ export function reason(code: number): string {
     '远端长时间未响应，连接已断开。',
     '连接已断开。'
   ]
-  return code >= 0 && code < messages.length ? messages[code] : '连接失败，请重试。'
+  return code >= 0 && code < messages.length ? tr(messages[code]) : tr('连接失败，请重试。')
 }
 
 export function codecLabel(codec: number, decoder: number): string {
-  if (decoder === 1) { return 'H.264 · 硬件解码' }
-  if (decoder === 2) { return 'H.264 · 软件解码' }
-  if (decoder === 3) { return 'VP8 · 软件解码' }
+  if (decoder === 1) { return tr('H.264 · 硬件解码') }
+  if (decoder === 2) { return tr('H.264 · 软件解码') }
+  if (decoder === 3) { return tr('VP8 · 软件解码') }
   if (codec === 264) { return 'H.264' }
   if (codec === 8) { return 'VP8' }
-  return '等待首帧'
+  return tr('等待首帧')
 }

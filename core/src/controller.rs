@@ -31,7 +31,6 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 const NO_REPLY_TIMEOUT: Duration = Duration::from_secs(30);
 const VIDEO_QUEUE_CAP: usize = 32;
 const VIDEO_QUEUE_SOFT_CAP: usize = 10;
-const UNATTENDED_CODE_LEN: usize = 6;
 const OUT_QUEUE_CAP: usize = 128;
 
 // Values are part of the native ABI.
@@ -898,7 +897,10 @@ impl CtrlSession {
         let client_id = if selector.is_empty() {
             let rand_id = crypto::random_bytes::<4>().map_err(|_| CtrlFailure::Config)?;
             format!("ctrl-{:08x}", u32::from_le_bytes(rand_id))
-        } else if transport::valid_peer_id(selector) && cfg.password.len() == UNATTENDED_CODE_LEN {
+        } else if transport::valid_peer_id(selector)
+            && cfg.password.len() == crate::CODE_LEN
+            && cfg.password.bytes().all(|byte| byte.is_ascii_digit())
+        {
             selector.to_owned()
         } else {
             return Err(CtrlFailure::Config);
@@ -923,9 +925,9 @@ impl CtrlSession {
                 video_bytes: 0,
                 rtt_ms: -1,
                 kb_perm: if unattended { 0 } else { -1 },
-                clip_perm: if unattended { 0 } else { -1 },
+                clip_perm: if unattended || !encrypted_mode { 0 } else { -1 },
                 read_only: cfg.read_only,
-                clipboard: cfg.clip_enabled && encrypted_mode,
+                clipboard: cfg.clip_enabled,
                 incoming: None,
                 text_skipped: false,
                 password: cfg.password,
@@ -1083,8 +1085,7 @@ impl CtrlSession {
             if s.stopped {
                 return false;
             }
-            let clip_effective = clip_enabled && s.encrypted;
-            if !clip_effective {
+            if !clip_enabled {
                 s.clear_clipboard_text();
             }
             if s.phase == CtrlPhase::Streaming {
@@ -1096,7 +1097,7 @@ impl CtrlSession {
                         m::option_message::BoolOption::No
                     }
                     .into(),
-                    disable_clipboard: if clip_effective {
+                    disable_clipboard: if clip_enabled {
                         m::option_message::BoolOption::No
                     } else {
                         m::option_message::BoolOption::Yes
@@ -1116,7 +1117,7 @@ impl CtrlSession {
                 notify = true;
             }
             s.read_only = read_only;
-            s.clipboard = clip_effective;
+            s.clipboard = clip_enabled;
         }
         if notify {
             self.out_cv.notify_one();
@@ -1132,7 +1133,6 @@ impl CtrlSession {
             let mut s = self.lock();
             if s.stopped
                 || s.phase != CtrlPhase::Streaming
-                || !s.encrypted
                 || !s.clipboard
                 || s.clip_perm == 0
             {
@@ -1568,7 +1568,7 @@ fn build_login(s: &CtrlSession, st: &mut CtrlState, h: &m::Hash) -> Body {
             m::option_message::BoolOption::No
         }
         .into(),
-        disable_clipboard: if st.encrypted && st.clipboard {
+        disable_clipboard: if st.clipboard {
             m::option_message::BoolOption::No
         } else {
             m::option_message::BoolOption::Yes
@@ -1601,8 +1601,7 @@ fn build_login(s: &CtrlSession, st: &mut CtrlState, h: &m::Hash) -> Body {
 }
 
 fn receive_clipboard(st: &mut CtrlState, clip: m::Clipboard) {
-    if !st.encrypted
-        || !st.clipboard
+    if !st.clipboard
         || st.clip_perm == 0
         || clip.format.enum_value() != Ok(m::ClipboardFormat::Text)
     {
@@ -1713,7 +1712,7 @@ fn handle_message(
                         st.kb_perm = i32::from(pi.enabled);
                     }
                     Ok(Permission::Clipboard) => {
-                        st.clip_perm = i32::from(pi.enabled && st.encrypted);
+                        st.clip_perm = i32::from(pi.enabled);
                         if st.clip_perm == 0 {
                             st.clear_clipboard_text();
                         }

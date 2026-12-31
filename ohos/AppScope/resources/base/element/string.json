@@ -2,11 +2,15 @@
   "string": [
     {
       "name": "app_name",
-      "value": "HMDesk"
+      "value": "开鸿无界"
+    },
+    {
+      "name": "clipboard_reason",
+      "value": "在你开启自动同步的会话中，将新复制的纯文本发送给对方。局域网直连未加密。"
     },
     {
       "name": "app_description",
-      "value": "HMDesk 是面向 KaihongOS 的开源远程桌面软件，支持远程控制、屏幕共享和无人值守访问。"
+      "value": "开鸿无界（OHDesk）是面向开源鸿蒙系统的远程桌面软件，支持远程控制、屏幕共享和无人值守访问。"
     }
   ]
 }

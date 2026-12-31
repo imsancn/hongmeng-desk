@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { tr } from './Language'
 import { common } from '@kit.AbilityKit'
-import { AddressBook, Contact, METHODS, OpenRequest, PeerBookmark, DeskPage, ServerProfile } from './DeskStore'
+import { AddressBook, Contact, normalizeId, METHODS, OpenRequest, PeerBookmark, DeskPage, ServerProfile } from './DeskStore'
 import { TEAL, SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, iconTint, CONTENT_WIDTH } from './Colors'
 import { LayoutState } from './LayoutState'
 import { ServerSettings } from './ServerSettings'
@@ -38,7 +39,7 @@ export struct AddressBookPanel {
       this.contacts = this.book.contacts()
       this.events = this.book.history()
       this.bookmarks = this.book.bookmarks()
-    } catch { this.notify('无法读取本机地址簿。', true) }
+    } catch { this.notify(tr('无法读取本机地址簿。'), true) }
   }
 
   private notify(text: string, failed: boolean = false): void {
@@ -92,15 +93,15 @@ export struct AddressBookPanel {
     if (this.pendingTab === BookTab.Devices) {
       const list = this.bookmarks.filter((item: PeerBookmark) => item.name !== key)
       this.bookmarks = list
-      this.book.saveBookmarks(list).catch(() => { this.notify('移除失败，请重新打开地址簿。', true) })
+      this.book.saveBookmarks(list).catch(() => { this.notify(tr('移除失败，请重新打开地址簿。'), true) })
     } else if (this.pendingTab === BookTab.Servers) {
       const list = this.servers.filter((item: ServerProfile) => item.name !== key)
       this.servers = list
-      this.book.saveServers(list).catch(() => { this.notify('移除失败，请重新打开地址簿。', true) })
+      this.book.saveServers(list).catch(() => { this.notify(tr('移除失败，请重新打开地址簿。'), true) })
     } else {
       const list = this.contacts.filter((item: Contact) => item.id !== key)
       this.contacts = list
-      this.book.saveContacts(list).catch(() => { this.notify('移除失败，请重新打开地址簿。', true) })
+      this.book.saveContacts(list).catch(() => { this.notify(tr('移除失败，请重新打开地址簿。'), true) })
     }
   }
 
@@ -112,38 +113,38 @@ export struct AddressBookPanel {
   ItemMenu(key: string, contact?: Contact, server?: ServerProfile) {
     Menu() {
       if (contact) {
-        MenuItem({ content: '编辑' }).onClick(() => {
+        MenuItem({ content: tr('编辑') }).onClick(() => {
           this.contactId = contact.id
           this.alias = contact.alias
           this.scroll.scrollEdge(Edge.Top)
         })
       }
       if (server) {
-        MenuItem({ content: '共享本机' }).onClick(() => { this.chooseServer(server, DeskPage.Share) })
+        MenuItem({ content: tr('共享本机') }).onClick(() => { this.chooseServer(server, DeskPage.Share) })
       }
-      MenuItem({ content: '移除' }).onClick(() => { this.remove(key) })
+      MenuItem({ content: tr('移除') }).onClick(() => { this.remove(key) })
     }
   }
 
   @Builder
   More(key: string, contact?: Contact, server?: ServerProfile) {
     Button('⋯', { type: ButtonType.Normal }).width(36).height(36).fontSize(20).fontColor(BODY)
-      .borderRadius(8).backgroundColor(WASH).accessibilityText('更多操作').hoverEffect(HoverEffect.Highlight)
+      .borderRadius(8).backgroundColor(WASH).accessibilityText(tr('更多操作')).hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } })
       .bindMenu(this.ItemMenu(key, contact, server))
   }
 
   private async saveContact(): Promise<void> {
     this.finishRemoval()
-    if (!this.book) { this.notify('本地存储不可用。', true); return }
+    if (!this.book) { this.notify(tr('本地存储不可用。'), true); return }
     const entry = new Contact()
-    entry.id = this.contactId.trim()
+    entry.id = normalizeId(this.contactId)
     entry.alias = this.alias.trim()
     const list = this.contacts.filter((item: Contact) => item.id !== entry.id)
     if (!/^[a-zA-Z0-9_-]{1,32}$/.test(entry.id) || !entry.alias) {
-      this.notify('请填写有效的主控 ID 和备注。', true); return
+      this.notify(tr('请填写有效的主控 ID 和备注。'), true); return
     }
-    if (list.length >= 40) { this.notify('通讯录已满，请先移除联系人。', true); return }
+    if (list.length >= 40) { this.notify(tr('通讯录已满，请先移除联系人。'), true); return }
     list.unshift(entry)
     this.getUIContext().getFocusController().clearFocus()
     try {
@@ -151,8 +152,8 @@ export struct AddressBookPanel {
       this.contacts = list
       this.contactId = ''
       this.alias = ''
-      this.notify('已保存备注，下次仍须确认。')
-    } catch { this.notify('更新联系人失败。', true) }
+      this.notify(tr('已保存备注，下次仍须确认。'))
+    } catch { this.notify(tr('更新联系人失败。'), true) }
   }
 
   @Builder
@@ -180,17 +181,17 @@ export struct AddressBookPanel {
   @Builder
   Devices() {
     if (!this.bookmarks.length) {
-      this.Empty($r('app.media.ic_device_bookmark'), '还没有收藏设备', '在远程协助页填写对方设备后，选择「收藏设备」。')
-      TextAction({ label: '前往远程协助', onPress: () => { this.onOpen(DeskPage.Control, new OpenRequest()) } })
+      this.Empty($r('app.media.ic_device_bookmark'), tr('还没有收藏设备'), tr('在远程协助页填写对方设备后，选择「收藏设备」。'))
+      TextAction({ label: tr('前往远程协助'), onPress: () => { this.onOpen(DeskPage.Control, new OpenRequest()) } })
     }
     ForEach(this.bookmarks.filter((item: PeerBookmark) => !this.pending(item.name) &&
       this.matches(item.name + ' ' + item.peerId + ' ' + item.address)), (item: PeerBookmark) => {
       Row({ space: 8 }) {
         Column() {
-          this.ItemTitle(item.name, METHODS[item.method] + '  ·  ' + (item.peerId || item.address),
+          this.ItemTitle(item.name, tr(METHODS[item.method]) + '  ·  ' + (item.peerId || item.address),
             $r('app.media.ic_nav_control'))
         }.layoutWeight(1)
-        TextAction({ label: '使用', onPress: () => { this.chooseDevice(item) } })
+        TextAction({ label: tr('使用'), onPress: () => { this.chooseDevice(item) } })
         this.More(item.name)
       }.width('100%').bindContextMenu(this.ItemMenu(item.name), ResponseType.RightClick)
       Divider().color(LINE)
@@ -202,19 +203,19 @@ export struct AddressBookPanel {
     Column({ space: 12 }) {
       Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column, justifyContent: FlexAlign.SpaceBetween }) {
         Column() {
-          DeskField({ value: this.contactId, hint: '主控 ID', limit: 32,
+          DeskField({ value: this.contactId, hint: tr('主控 ID'), limit: 32,
             onEdit: (v: string) => { this.contactId = v } })
         }.width(!this.layout.narrow ? '49%' : '100%')
         Column() {
-          DeskField({ value: this.alias, hint: '联系人备注', limit: 24,
+          DeskField({ value: this.alias, hint: tr('联系人备注'), limit: 24,
             onEdit: (v: string) => { this.alias = v }, onDone: () => { this.saveContact() } })
         }.width(!this.layout.narrow ? '49%' : '100%').margin({ top: !this.layout.narrow ? 0 : 10 })
       }.width('100%')
       Row({ space: 10 }) {
         Column() {
-          PanelNote({ text: '相同的主控 ID 会更新备注。接入前仍需核对身份。' })
+          PanelNote({ text: tr('相同的主控 ID 会更新备注。接入前仍需核对身份。') })
         }.layoutWeight(1)
-        DeskButton({ label: '保存', variant: ButtonVariant.Primary, buttonSize: ButtonSize.M, span: 84,
+        DeskButton({ label: tr('保存'), variant: ButtonVariant.Primary, buttonSize: ButtonSize.M, span: 84,
           onPress: () => { this.saveContact() } })
       }.width('100%')
     }.width('100%').backgroundColor(WASH).padding(14).borderRadius(12)
@@ -226,7 +227,7 @@ export struct AddressBookPanel {
           this.ItemTitle(person.alias, person.id, $r('app.media.ic_contacts'))
         }.width(!this.layout.narrow ? '60%' : '100%')
         Row({ space: 6 }) {
-          TextAction({ label: '用于值守', onPress: () => { this.chooseContact(person) } })
+          TextAction({ label: tr('用于值守'), onPress: () => { this.chooseContact(person) } })
           this.More(person.id, person)
         }.width(!this.layout.narrow ? '40%' : '100%').justifyContent(FlexAlign.End)
       }.width('100%').bindContextMenu(this.ItemMenu(person.id, person), ResponseType.RightClick)
@@ -240,10 +241,10 @@ export struct AddressBookPanel {
       ServerSettings({ profile: $draft, profiles: $servers, expanded: $addingServer, book: this.book, adding: true })
     } else {
       if (!this.servers.length) {
-        this.Empty($r('app.media.ic_server_relay'), '暂无自建服务器', '保存配置后，控制远端和共享本机都能使用。')
+        this.Empty($r('app.media.ic_server_relay'), tr('暂无自建服务器'), tr('保存配置后，控制远端和共享本机都能使用。'))
       }
       if (this.book) {
-        TextAction({ label: '添加服务器', icon: $r('app.media.ic_server_relay'), onPress: () => {
+        TextAction({ label: tr('添加服务器'), icon: $r('app.media.ic_server_relay'), onPress: () => {
           this.finishRemoval()
           this.draft = new ServerProfile()
           this.addingServer = true
@@ -259,7 +260,7 @@ export struct AddressBookPanel {
           this.ItemTitle(profile.name, profile.hbbs, $r('app.media.ic_server_relay'))
         }.width(!this.layout.narrow ? '55%' : '100%')
         Row({ space: 5 }) {
-          TextAction({ label: '控制远端', onPress: () => { this.chooseServer(profile, DeskPage.Control) } })
+          TextAction({ label: tr('控制远端'), onPress: () => { this.chooseServer(profile, DeskPage.Control) } })
           this.More(profile.name, undefined, profile)
         }.width(!this.layout.narrow ? '45%' : '100%').justifyContent(FlexAlign.End)
       }.width('100%').bindContextMenu(this.ItemMenu(profile.name, undefined, profile), ResponseType.RightClick)
@@ -270,9 +271,9 @@ export struct AddressBookPanel {
   @Builder
   History() {
     if (!this.events.length) {
-      this.Empty($r('app.media.ic_history'), '暂无值守记录', '开启无人值守后，最近 16 条记录会保存在本机。')
+      this.Empty($r('app.media.ic_history'), tr('暂无值守记录'), tr('开启无人值守后，最近 16 条记录会保存在本机。'))
     } else {
-      PanelNote({ text: '本机最近 16 条记录，主控 ID 仅显示末尾 4 位。' })
+      PanelNote({ text: tr('本机最近 16 条记录，主控 ID 仅显示末尾 4 位。') })
       ForEach(this.events.filter((event: string) => this.matches(event)), (event: string, index: number) => {
         Row({ space: 12 }) {
           Circle().width(9).height(9).fill(index === 0 ? TEAL : MUTED)
@@ -288,14 +289,14 @@ export struct AddressBookPanel {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       Column({ space: 16 }) {
-        ChoiceBar({ labels: ['设备', '联系人', '服务器', '值守记录'], selected: this.tab,
+        ChoiceBar({ labels: [tr('设备'), tr('联系人'), tr('服务器'), tr('值守记录')], selected: this.tab,
           onSelect: (index: number) => {
             this.query = ''
             this.tab = index
             this.notify('')
             this.scroll.scrollEdge(Edge.Top)
           } })
-        DeskField({ hint: '搜索' + ['设备', '联系人', '服务器', '值守记录'][this.tab], value: this.query,
+        DeskField({ hint: tr('搜索') + [tr('设备'), tr('联系人'), tr('服务器'), tr('值守记录')][this.tab], value: this.query,
           dense: true, onEdit: (value: string) => { this.query = value } })
         if (this.tip) { Notice({ text: this.tip, error: this.error }) }
         Scroll(this.scroll) {
@@ -311,8 +312,8 @@ export struct AddressBookPanel {
         .backgroundColor(PAPER)
       if (this.pendingKey) {
         Row({ space: 12 }) {
-          Text('已移除').fontSize(14).fontColor(INK)
-          TextAction({ label: '撤销', onPress: () => { this.undo() } })
+          Text(tr('已移除')).fontSize(14).fontColor(INK)
+          TextAction({ label: tr('撤销'), onPress: () => { this.undo() } })
         }.padding({ left: 16, right: 10, top: 4, bottom: 4 }).borderRadius(10)
           .backgroundColor(SOFT).margin({ bottom: 14 })
       }

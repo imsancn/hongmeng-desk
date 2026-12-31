@@ -3,9 +3,11 @@ import { controller, host } from 'libentry.so'
 import { HostPanel } from '../host/HostPanel'
 import { ControllerPanel } from '../controller/ControllerPanel'
 import { AddressBookPanel } from '../shared/AddressBookPanel'
-import { AboutButton } from '../shared/AboutButton'
+import { selfInfo } from '../shared/AboutPanel'
+import { SettingsPanel } from '../shared/Appearance'
+import { tr } from '../shared/Language'
 import { OpenRequest, DeskPage } from '../shared/DeskStore'
-import { TEAL, SOFT, INK, BODY, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
+import { TEAL, SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
 import { Font, Radius, Space } from '../shared/Theme'
 import { ChoiceBar, TextAction } from '../shared/UiParts'
@@ -15,8 +17,10 @@ import { ChoiceBar, TextAction } from '../shared/UiParts'
 struct Index {
   @State private page: DeskPage = DeskPage.Control
   @State private active: boolean = false
+  @StorageProp('language') private language: string = 'zh'
   @Provide layout: LayoutState = new LayoutState()
   @State private localIp: string = ''
+  private version: string = selfInfo()?.versionName ?? ''
   private previous: DeskPage = DeskPage.Control
   private request: OpenRequest = new OpenRequest()
 
@@ -32,7 +36,9 @@ struct Index {
     if (target === this.page || this.active) { return }
     // Never unmount an active role, even between native startup and the next UI refresh.
     if (host.status().phase !== 0 || controller.status().phase !== 0) { return }
-    if (target === DeskPage.Book) { this.previous = this.page }
+    if (target === DeskPage.Book || target === DeskPage.Settings) {
+      this.previous = this.page === DeskPage.Settings || this.page === DeskPage.Book ? DeskPage.Control : this.page
+    }
     if (target === DeskPage.Control) { this.refreshAddress() }
     this.request = request
     this.page = target
@@ -40,7 +46,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.active || this.page === DeskPage.Control) { return false }
-    this.open(this.page === DeskPage.Book ? this.previous : DeskPage.Control)
+    this.open(this.page === DeskPage.Book || this.page === DeskPage.Settings ? this.previous : DeskPage.Control)
     return true
   }
 
@@ -52,28 +58,37 @@ struct Index {
 
   @Builder
   Brand() {
-    Row({ space: 10 }) {
-      Image($r('app.media.app_icon')).height(34).width(34)
-      Text('HMDesk').fontWeight(FontWeight.Bold).fontSize(21).fontColor(INK)
-    }.height(48).padding({ left: 10, right: 10 })
+    Row({ space: 6 }) {
+      if (!this.layout.compact) {
+        Image($r('app.media.app_icon')).height(30).width(30)
+      }
+      Column({ space: this.layout.compact ? 0 : 2 }) {
+        Text(tr('开鸿无界', this.language)).fontWeight(FontWeight.Bold).fontSize(this.layout.compact ? 16 : 18).fontColor(INK)
+        if (this.version) {
+          Text('v' + this.version).fontSize(Font.Caption).fontColor(MUTED).maxLines(1)
+        }
+      }.alignItems(HorizontalAlign.Start)
+    }.height(this.layout.compact ? 36 : 48).padding({ left: 4 })
   }
 
   @Builder
-  TabItem(target: DeskPage, label: string, icon: Resource) {
+  TabItem(target: DeskPage, label: string, icon?: Resource) {
     Button({ type: ButtonType.Normal }) {
       Row({ space: this.layout.compact ? 6 : 12 }) {
-        if (!this.layout.narrow) {
+        if (!this.layout.narrow && icon) {
           Image(icon).width(20).height(20).colorFilter(iconTint(this.getUIContext(), this.section() === target ? TEAL : BODY))
         }
-        Text(label).fontSize(this.layout.compact ? 14 : 16)
+        Text(tr(label, this.language)).maxLines(1).minFontSize(11).maxFontSize(this.layout.compact ? 14 : 16)
           .fontWeight(this.section() === target ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.section() === target ? TEAL : BODY)
       }.width('100%').justifyContent(this.layout.compact ? FlexAlign.Center : FlexAlign.Start)
-        .padding({ left: this.layout.compact ? 0 : 16 })
+        .padding({ left: this.layout.compact ? 0 : 12, right: this.layout.compact ? 0 : 12 })
     }.hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.layout.compact ? 36 : 46).width(this.layout.compact ? '32%' : '100%').borderRadius(Radius.M)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.layout.compact ? 36 : 46)
+      .width(this.layout.compact ? (target === DeskPage.Settings ? 68 : '32%') : '100%')
+      .borderRadius(Radius.M)
       .backgroundColor(this.section() === target ? SOFT : Color.Transparent)
-      .accessibilityText(label + (this.section() === target ? '，已选中' : ''))
+      .accessibilityText(tr(label, this.language) + (this.section() === target ? tr('，已选中') : ''))
       .onClick(() => { this.open(target) })
   }
 
@@ -96,7 +111,7 @@ struct Index {
         }.width('100%').alignItems(HorizontalAlign.Start)
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
       Divider().color(LINE)
-      AboutButton()
+      this.TabItem(DeskPage.Settings, '设置')
     }.width(188).height('100%').padding({ top: this.layout.tiny ? 8 : 22, left: 14, right: 14, bottom: 10 })
       .alignItems(HorizontalAlign.Start).backgroundColor(WASH)
       .border({ width: { right: 1 }, color: LINE })
@@ -105,11 +120,12 @@ struct Index {
   @Builder
   Topbar() {
     Row({ space: 6 }) {
+      this.Brand()
       Row() {
         this.Tabs()
       }.layoutWeight(1).justifyContent(FlexAlign.SpaceBetween)
       Divider().vertical(true).height(18).color(LINE)
-      AboutButton({ compact: true })
+      this.TabItem(DeskPage.Settings, '设置')
     }.width('100%').padding({ left: 10, right: 10, top: 5, bottom: 5 })
       .justifyContent(FlexAlign.SpaceBetween).backgroundColor(WASH)
       .border({ width: { bottom: 1 }, color: LINE })
@@ -120,12 +136,12 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 7 }) {
         Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), TEAL))
-        Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
+        Text(tr('共享本机')).fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
       }
     }.hoverEffect(HoverEffect.Highlight)
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.layout.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
       .margin({ top: this.layout.short || this.layout.narrow ? 0 : 12 })
-      .padding({ left: 14, right: 14 }).accessibilityText('共享本机')
+      .padding({ left: 14, right: 14 }).accessibilityText(tr('共享本机'))
       .onClick(() => { this.open(DeskPage.Share) })
   }
 
@@ -135,7 +151,7 @@ struct Index {
       Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), BODY))
     }.hoverEffect(HoverEffect.Highlight)
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
-      .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
+      .accessibilityText(tr('刷新本机地址')).onClick(() => { this.refreshAddress() })
   }
 
   @Builder
@@ -143,18 +159,18 @@ struct Index {
     Row({ space: Space.M }) {
       if (this.layout.tiny) {
         Row({ space: 6 }) {
-          Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
-          Text(this.localIp || '暂无地址').fontWeight(FontWeight.Bold).fontColor(INK)
+          Text(tr('本机 IP')).fontSize(Font.Body).fontColor(BODY)
+          Text(this.localIp || tr('暂无地址')).fontWeight(FontWeight.Bold).fontColor(INK)
             .maxLines(1).minFontSize(13).maxFontSize(17).layoutWeight(1)
           this.RefreshAddress()
         }.layoutWeight(1)
       } else {
         Column({ space: this.layout.short ? 0 : 4 }) {
           Row({ space: 5 }) {
-            Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
+            Text(tr('本机 IP')).fontSize(Font.Body).fontColor(BODY)
             this.RefreshAddress()
           }
-          Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
+          Text(this.localIp || tr('暂无局域网地址')).fontWeight(FontWeight.Bold).fontColor(INK)
             .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.layout.short || this.layout.narrow ? 21 : 30) : 18)
           if (!this.layout.short && !this.layout.narrow) { this.ShareButton() }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
@@ -172,16 +188,17 @@ struct Index {
   @Builder
   Subnavigation() {
     if (this.page === DeskPage.Share) {
-      Row() {
-        TextAction({ label: '‹  返回远程协助', color: BODY, onPress: () => { this.open(DeskPage.Control) } })
+      Row({ space: Space.S }) {
+        if (this.layout.compact) { this.Brand() }
+        TextAction({ label: tr('‹  返回远程协助'), color: BODY, onPress: () => { this.open(DeskPage.Control) } })
         if (this.layout.compact) {
           Blank()
-          AboutButton({ compact: true })
+          this.TabItem(DeskPage.Settings, '设置')
         }
       }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 10, top: this.layout.short ? 3 : 14 })
     } else if (this.section() === DeskPage.Standby) {
       Column() {
-        ChoiceBar({ labels: ['本机值守', '连接值守设备'], selected: this.page === DeskPage.Standby ? 0 : 1,
+        ChoiceBar({ labels: [tr('本机值守'), tr('连接值守设备')], selected: this.page === DeskPage.Standby ? 0 : 1,
           onSelect: (index: number) => { this.open(index === 0 ? DeskPage.Standby : DeskPage.Access) } })
       }.width('100%').constraintSize({ maxWidth: 390 }).padding({ left: 18, right: 18, top: this.layout.short ? 8 : 20 })
     }
@@ -207,6 +224,8 @@ struct Index {
             HostPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
           } else if (this.page === DeskPage.Access) {
             ControllerPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
+          } else if (this.page === DeskPage.Settings) {
+            SettingsPanel()
           } else {
             AddressBookPanel({ onOpen: (page: DeskPage, request: OpenRequest) => { this.open(page, request) } })
           }

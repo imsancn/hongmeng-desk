@@ -48,8 +48,8 @@ function Write-Utf8NoBom([string]$Path, [string]$Text) {
 $BuildRoot = [IO.Path]::GetFullPath($BuildRoot)
 . "$PSScriptRoot\App-Inputs.ps1"
 $manifest = Join-Path $BuildRoot 'app.json'
-$before = Get-AppInputs $root
 if ($StatusOnly) {
+    $before = Get-AppInputs $root
     if (!$Reference) { $Reference = $manifest }
     if (!(Test-Path -LiteralPath $Reference -PathType Leaf)) { throw 'Supply -Reference or build the app first.' }
     $previousObj = Get-Content -LiteralPath $Reference -Raw | ConvertFrom-Json
@@ -130,8 +130,6 @@ $rust = Join-Path $work 'rust'
 $target = 'x86_64-unknown-linux-ohos'
 $src = Join-Path $root 'ohos'
 $identity = (Get-Content -LiteralPath "$src\AppScope\app.json5" -Raw | ConvertFrom-Json).app
-$version = $identity.versionName
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid HAP version' }
 Confirm-AppVersion $root $identity
 $cpp = Join-Path $src 'entry\src\main\cpp'
 $core = Join-Path $root 'core'
@@ -174,7 +172,14 @@ function Invoke-AppBuildTool([string]$Name, [string]$Program, [string[]]$Argumen
     Write-Host "OK  $Name"
 }
 Push-Location -LiteralPath $root
+$buildLock = $null
 try {
+    # Serialize version allocation and publication within a build directory.
+    $buildLock = [IO.File]::Open("$BuildRoot\build.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    $before = Get-AppInputs $root
+    $identity = Get-NextAppVersion $identity $manifest
+    $version = $identity.versionName
+    Write-Host "Building HMDesk $version ($($identity.versionCode))"
     $env:JAVA_HOME = $Jdk
     $env:PATH = "$Jdk\bin;$work\msys\ucrt64\bin;$work\qemu;$rust\bin;$rust\lib\rustlib\x86_64-pc-windows-gnu\bin;$llvm;$env:PATH"
     $env:CARGO_HOME = "$work\cargo"
@@ -212,6 +217,17 @@ try {
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $dest))
         Copy-Item -LiteralPath (Join-Path $src $child) -Destination $dest -Recurse
     }
+    $appPath = Join-Path $project 'AppScope\app.json5'
+    $appConfig = Get-Content -LiteralPath $appPath -Raw | ConvertFrom-Json
+    $appConfig.app.versionName = $version
+    $appConfig.app.versionCode = $identity.versionCode
+    Write-Utf8NoBom $appPath ($appConfig | ConvertTo-Json -Depth 10)
+    foreach ($path in 'oh-package.json5','entry\oh-package.json5','entry\src\main\cpp\types\libentry\oh-package.json5') {
+        $packagePath = Join-Path $project $path
+        $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
+        $package.version = $version
+        Write-Utf8NoBom $packagePath ($package | ConvertTo-Json -Depth 10)
+    }
     $env:PATH = "$Jdk\bin;$($saved['PATH'])"
     $env:OHOS_SDK_HOME = $sdk
     $env:OHOS_BASE_SDK_HOME = $sdk
@@ -224,12 +240,25 @@ try {
     $mod = Join-Path $project 'entry\oh_modules\libentry.so'
     foreach ($dir in $env:HOME,$libs,$mod) { [void][IO.Directory]::CreateDirectory($dir) }
     Copy-Item -LiteralPath $lib -Destination $libs
-    Copy-Item -Path "$cpp\types\libentry\*" -Destination $mod
+    Copy-Item -Path "$project\entry\src\main\cpp\types\libentry\*" -Destination $mod
     Set-Location -LiteralPath $project
     Write-Utf8NoBom (Join-Path $project 'local.properties') ("sdk.dir=" + $sdk.Replace('\','/'))
     $buildDate = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(8)).ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    $buildCommit = 'unknown'
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $safeRoot = $root.Replace('\', '/')
+        $rev = (git -c "safe.directory=$safeRoot" -C $root rev-parse --short HEAD 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $rev) {
+            $dirty = (git -c "safe.directory=$safeRoot" -C $root status --porcelain 2>$null | Out-String).Trim()
+            $buildCommit = if ($dirty) { "$rev-dirty" } else { $rev }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
     $tasks = @($hvigor,'--mode','module','-p','product=default','-p','module=entry@default','-p','buildMode=debug',
-        '-p',"hmdeskBuildDate=$buildDate",
+        '-p',"hmdeskBuildDate=$buildDate",'-p',"hmdeskBuildCommit=$buildCommit",
         'default@GeneratePkgModuleJson','default@ProcessCompiledResources','default@DoNativeStrip',
         'default@BuildJS','default@CompileArkTS','default@MakePackInfo','default@SyscapTransform',
         'default@GeneratePkgSdkInfo','--no-daemon','--no-parallel')
@@ -260,7 +289,7 @@ try {
 
     Copy-Item -LiteralPath $stripped -Destination $lib
     $final = Join-Path $art "HMDesk-$version-api23-x86_64-unsigned.hap"
-    Confirm-AppPackage $unsigned $identity $buildDate
+    Confirm-AppPackage $unsigned $identity $buildDate $buildCommit
     $changed = @(Get-AppChanges $before (Get-AppInputs $root))
     if ($changed.Count) {
         $changed | Format-Table | Out-Host
@@ -268,7 +297,7 @@ try {
     }
     Copy-Item -LiteralPath $unsigned -Destination $final
     $report = [ordered]@{
-        format=2; createdUtc=[DateTimeOffset]::UtcNow.ToString('o'); buildDate=$buildDate; version=$version
+        format=2; createdUtc=[DateTimeOffset]::UtcNow.ToString('o'); buildDate=$buildDate; buildCommit=$buildCommit; version=$version
         versionCode=$identity.versionCode; bundle=$identity.bundleName; api=23; abi='x86_64'
         features=@('host','controller'); buildOptions=$buildOptions; sources=$before
         unsigned=[ordered]@{ file=[IO.Path]::GetFileName($final); bytes=(Get-Item -LiteralPath $final).Length
@@ -280,6 +309,7 @@ try {
     Write-Host "Unsigned HAP $final ($((Get-Item -LiteralPath $final).Length) bytes, $([math]::Round($timer.Elapsed.TotalSeconds, 1)) s)"
     Get-FileHash -LiteralPath $final
 } finally {
+    if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
     foreach ($v in $vars) { [Environment]::SetEnvironmentVariable($v,$saved[$v]) }
 }

@@ -3,9 +3,17 @@ import { common } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { util } from '@kit.ArkTS'
 
-export enum DeskPage { Control, Share, Book, Standby, Access }
+export enum DeskPage { Control, Share, Book, Standby, Access, Settings }
 export enum LinkMode { Lan, Pinned, Relay }
 export const METHODS: string[] = ['局域网直连', '公钥直连', '自建中继']
+
+export function formatControllerId(id: string): string {
+  return /^[0-9]{9}$/.test(id) ? id.slice(0, 3) + ' ' + id.slice(3, 6) + ' ' + id.slice(6) : id
+}
+
+export function normalizeId(value: string): string {
+  return value.replace(/\s/g, '')
+}
 
 export class ServerProfile {
   name: string = ''
@@ -57,8 +65,10 @@ export class AddressBook {
   async controllerId(): Promise<string> {
     try {
       const saved = this.store.getSync('controller-id', '') as string
-      if (/^ctrl-[0-9a-f]{12}$/.test(saved)) { return saved }
-      const id = 'ctrl-' + util.generateRandomUUID().replace(/-/g, '').slice(0, 12).toLowerCase()
+      if (/^[1-9][0-9]{8}$/.test(saved)) { return saved }
+      // Derive a stable numeric ID on upgrade, even if the first write is interrupted.
+      const seed = /^ctrl-[0-9a-f]{12}$/.test(saved) ? saved.slice(5) : util.generateRandomUUID().replace(/-/g, '').slice(0, 12)
+      const id = (100000000 + parseInt(seed, 16) % 900000000).toString()
       this.store.putSync('controller-id', id)
       await this.store.flush()
       return id
@@ -102,6 +112,30 @@ export class AddressBook {
       const list = JSON.parse(raw) as Contact[]
       return list.slice(0, 40)
     } catch { throw new Error('Cannot load contacts') }
+  }
+
+  lastTargetId(): string {
+    try {
+      const saved = this.store.getSync('last-target-id', '') as string
+      return /^[a-zA-Z0-9_-]{1,32}$/.test(saved) ? saved : ''
+    } catch { return '' }
+  }
+
+  async rememberContact(id: string, fallbackAlias: string = '最近主控'): Promise<Contact[]> {
+    const clean = normalizeId(id)
+    if (!/^[a-zA-Z0-9_-]{1,32}$/.test(clean)) { return this.contacts() }
+    const existing = this.contacts()
+    const match = existing.find((item: Contact) => item.id === clean)
+    const entry = new Contact()
+    entry.id = clean
+    entry.alias = match && match.alias ? match.alias : fallbackAlias
+    const next = [entry, ...existing.filter((item: Contact) => item.id !== clean)].slice(0, 40)
+    try {
+      this.store.putSync('last-target-id', clean)
+      this.store.putSync('contacts', JSON.stringify(next))
+      await this.store.flush()
+      return next
+    } catch { throw new Error('Cannot save recent contact') }
   }
 
   async saveServers(profiles: ServerProfile[]): Promise<void> {

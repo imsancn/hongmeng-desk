@@ -17,10 +17,6 @@ if (!$BuildRoot) { $BuildRoot = Join-Path $root '.build' }
 $work = (Resolve-Path -LiteralPath $ToolHome).Path
 $art = Join-Path ([IO.Path]::GetFullPath($BuildRoot)) 'artifacts'
 $identity = (Get-Content -LiteralPath "$root\ohos\AppScope\app.json5" -Raw | ConvertFrom-Json).app
-$version = $identity.versionName
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid HAP version' }
-$hap = Join-Path $art "HMDesk-$version-api23-x86_64-unsigned.hap"
-$result = Join-Path $art "HMDesk-$version-api23-x86_64-debug.hap"
 $lib = Join-Path $work 'sdk\23\toolchains\lib'
 $jar = Join-Path $lib 'hap-sign-tool.jar'
 $java = Join-Path $Jdk 'bin\java.exe'
@@ -45,12 +41,22 @@ $profile.'debug-info'.'device-ids' = $ids
 Confirm-AppVersion $root $identity
 $manifest = Join-Path ([IO.Path]::GetFullPath($BuildRoot)) 'app.json'
 $record = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
+$version = $record.version
 if ($record.format -ne 2 -or $record.bundle -cne $identity.bundleName -or
+    $version -notmatch '^\d+\.\d+\.\d+$' -or [version]$version -lt [version]$identity.versionName -or
+    $record.versionCode -lt $identity.versionCode) {
+    throw 'Invalid build version or bundle. Rebuild before signing.'
+}
+$identity.versionName = $version
+$identity.versionCode = $record.versionCode
+$hap = Join-Path $art "HMDesk-$version-api23-x86_64-unsigned.hap"
+$result = Join-Path $art "HMDesk-$version-api23-x86_64-debug.hap"
+if ($record.unsigned.file -cne [IO.Path]::GetFileName($hap) -or
     $record.unsigned.sha256 -ne (Get-FileHash -LiteralPath $hap).Hash) {
     throw 'Unsigned HAP differs from the unified build manifest. Rebuild before signing.'
 }
 if (@(Get-AppChanges $record.sources (Get-AppInputs $root)).Count) { throw 'Inputs have changed. Rebuild before signing.' }
-Confirm-AppPackage $hap $identity $record.buildDate
+Confirm-AppPackage $hap $identity $record.buildDate $record.buildCommit
 
 [void][IO.Directory]::CreateDirectory($tmp)
 $examplePassword = '123456' # Published in upstream developtools_hapsigner/README_ZH.md
@@ -67,6 +73,7 @@ function Invoke-SdkSigning([string]$Action, [string[]]$Parameters) {
     Write-Host "OK  $Action"
 }
 Push-Location -LiteralPath $tmp
+$buildLock = $null
 try {
     if (!(Test-Path -LiteralPath $store)) {
         $init = Join-Path $tmp 'initial.p12'
@@ -114,7 +121,8 @@ try {
     $profile.'bundle-info'.'bundle-name' = 'org.hmdesk.host'
     $profile.'bundle-info'.apl = 'normal'
     $profile.'bundle-info'.'app-feature' = 'hos_normal_app'
-    $profile.acls.'allowed-acls' = @()
+    # Debug ACL eligibility only. Runtime consent is still required for every new user grant.
+    $profile.acls.'allowed-acls' = @('ohos.permission.READ_PASTEBOARD')
     $profile.permissions.'restricted-permissions' = @()
     if ($profile.type -cne 'debug' -or $profile.'debug-info'.'device-id-type' -cne 'udid') {
         throw 'Expected a debug profile with UDID filtering'
@@ -124,6 +132,12 @@ try {
         '-keyAlias','openharmony application profile debug','-keyPwd',$examplePassword,
         '-profileCertFile',"$lib\OpenHarmonyProfileDebug.pem",'-inFile',"$tmp\profile.json",'-outFile',"$tmp\debug.p7b"))
     Invoke-SdkSigning 'verify-profile' @('-inFile',"$tmp\debug.p7b",'-outFile',"$tmp\verified.json")
+    $check = Get-Content -LiteralPath "$tmp\verified.json" -Raw | ConvertFrom-Json
+    if (!$check.verifiedPassed) { throw 'SDK refused the signed debug profile' }
+    $verified = $check.content
+    $acl = @($verified.acls.'allowed-acls')
+    if ($verified.'bundle-info'.apl -cne 'normal' -or $acl.Count -ne 1 -or
+        $acl[0] -cne 'ohos.permission.READ_PASTEBOARD') { throw 'Unexpected debug ACL or APL' }
     Invoke-SdkSigning 'sign-app' ($keyArgs + $alg + @('-mode','localSign','-appCertFile',$chain,
         '-profileFile',"$tmp\debug.p7b",'-inFile',$hap,'-outFile',"$tmp\host.hap",'-compatibleVersion','23','-signCode','1'))
     Invoke-SdkSigning 'verify-app' @('-inFile',"$tmp\host.hap",'-outCertChain',"$tmp\verified.cer",'-outProfile',"$tmp\embedded.p7b")
@@ -131,8 +145,13 @@ try {
         throw 'Embedded profile differs from the signed profile'
     }
 
-    Confirm-AppPackage "$tmp\host.hap" $identity $record.buildDate
+    Confirm-AppPackage "$tmp\host.hap" $identity $record.buildDate $record.buildCommit
     if (@(Get-AppChanges $record.sources (Get-AppInputs $root)).Count) { throw 'Inputs changed while signing.' }
+    $buildLock = [IO.File]::Open("$BuildRoot\build.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    $current = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+    if ($current.version -cne $version -or $current.unsigned.sha256 -cne $record.unsigned.sha256) {
+        throw 'A newer build was published during signing. Sign the current build again.'
+    }
     Copy-Item -LiteralPath "$tmp\host.hap" -Destination $result
     $record.debug = [ordered]@{ file=[IO.Path]::GetFileName($result); bytes=(Get-Item -LiteralPath $result).Length
                                 sha256=(Get-FileHash -LiteralPath $result).Hash.ToLowerInvariant() }
@@ -141,5 +160,6 @@ try {
     Write-Host 'Debug only. Valid for up to seven days on the configured device. No deployment performed.'
     Get-FileHash -LiteralPath $result
 } finally {
+    if ($buildLock) { $buildLock.Dispose() }
     Pop-Location
 }

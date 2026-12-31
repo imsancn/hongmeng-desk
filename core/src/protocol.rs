@@ -337,7 +337,9 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
             if s.phase != Phase::Authenticating || s.remaining().is_zero() {
                 return Err(Failure::Expired);
             }
-            s.password.zeroize();
+            if s.lease.is_none() {
+                s.password.zeroize();
+            }
             s.codec = codec;
             s.advance_epoch();
             if let Some(options) = login.option.as_ref() {
@@ -380,7 +382,7 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
 fn peer_info(host: &Host, codec: Codec, cursor_embedded: bool) -> Body {
     let mut login = m::LoginResponse::new();
     login.set_peer_info(m::PeerInfo {
-        username: "HMDesk".into(),
+        username: "OHDesk".into(),
         hostname: "KaihongOS".into(),
         // Desktop RustDesk uses X11 keyboard codes for Linux peers.
         platform: "Linux".into(),

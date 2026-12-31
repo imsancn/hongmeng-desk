@@ -269,7 +269,7 @@ pub unsafe extern "C" fn hm_text(field: i32, dst: *mut u8, capacity: usize) -> u
         value.len()
     };
     match field {
-        0 if s.phase == Phase::Setup
+        0 if (s.lease.is_some() && !s.terminal())
             || (s.lease.is_none() && matches!(s.phase, Phase::Waiting | Phase::Authenticating)) =>
         {
             copy(&s.password)

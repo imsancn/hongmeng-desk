@@ -25,6 +25,8 @@ mod transport;
 #[cfg(any(feature = "host", test))]
 mod unattended;
 
+const CODE_LEN: usize = 6;
+
 // A unified app exposes both adapters. Serialize the cross-role check and
 // publication of a new session, even when called from different JS contexts.
 #[cfg(all(feature = "host", feature = "controller"))]
