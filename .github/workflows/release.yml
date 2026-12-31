@@ -92,7 +92,7 @@ jobs:
             echo
             echo "## 构建与交付"
             echo
-            echo "- 云端已执行 \`cargo test --manifest-path core/Cargo.toml --locked\` 并打包源码归档与 SHA256 校验清单（见附件）。"
+            echo "- 云端已执行 \`cargo test --manifest-path core/Cargo.toml --locked\`（跳过共享 Runner 上时序敏感的 FFI loopback 矩阵测试）并打包源码归档与 SHA256 校验清单（见附件）。"
             echo "- HAP 安装包需在 Windows 本机使用 OpenHarmony API 23 SDK 运行 \`tools/Build-App.ps1\` 构建，按需用 \`tools/Sign-App.ps1\` 签名；调试 HAP 含设备绑定信息，不上传公开仓库。"
             echo "- 权限声明：$(grep -o '"name": "ohos\.permission\.[A-Z_]*"' ohos/entry/src/main/module.json5 | sed 's/.*"\(.*\)"/\1/' | sort -u | awk 'BEGIN{ORS=""} {printf "%s%s", sep, $0; sep="、"}')"
             echo "- 协议兼容：RustDesk 1.5.5 · 自建 \`hbbs / hbbr\` 1.1.16"
