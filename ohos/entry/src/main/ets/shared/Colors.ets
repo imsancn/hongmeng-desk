@@ -30,7 +30,12 @@ export const CONTENT_WIDTH = 840
 // Tint the alpha mask to preserve the line icons' open outlines.
 export function iconTint(context: UIContext, color: Resource): ColorFilter {
   const manager = context.getHostContext()?.resourceManager
-  const rgb = manager ? manager.getColorSync(color) : 0
+  let rgb = 0
+  try {
+    if (manager) { rgb = manager.getColorSync(color.id) }
+  } catch {
+    return new ColorFilter([1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0])
+  }
   return new ColorFilter([
     0, 0, 0, 0, ((rgb >> 16) & 255) / 255,
     0, 0, 0, 0, ((rgb >> 8) & 255) / 255,

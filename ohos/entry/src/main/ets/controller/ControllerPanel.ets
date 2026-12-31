@@ -732,6 +732,7 @@ export struct ControllerPanel {
       const next = !this.fullScreen
       await win.setWindowLayoutFullScreen(next)
       if (epoch !== this.generation) {
+        if (!this.textFocused) { this.focusViewport() }
         if (next) { await win.setWindowLayoutFullScreen(false) }
         return
       }
@@ -957,6 +958,7 @@ export struct ControllerPanel {
     native.sendKeyControl(100, true, 0)
     this.notify('已发送 Ctrl+Alt+Del。')
   }
+    if (this.handleFullScreenKey(ev)) { return }
 
   @Builder
   EmptyHeader() {}
@@ -1414,7 +1416,7 @@ export struct ControllerPanel {
           .border({ width: { left: 1 }, color: LINE })
       }
     }.width('100%').layoutWeight(1)
-      .onKeyEventDispatch((ev: KeyEvent) => this.handleFullScreenKey(ev))
+      .onKeyEvent((ev: KeyEvent) => { this.handleFullScreenKey(ev) })
   }
 
   build() {
