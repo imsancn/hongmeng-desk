@@ -14,6 +14,8 @@ export enum SyncMode { Off, Requesting, Armed, Enabled }
 let foreground = false
 let watcher: ClipboardSync | undefined = undefined
 
+export function clipboardInForeground(): boolean { return foreground }
+
 export function clipboardForeground(visible: boolean): void {
   foreground = visible
   watcher?.visibilityChanged()
@@ -72,8 +74,8 @@ export class ClipboardSync {
     }
   }
 
-  // Called only by a local button. An OS grant alone never starts a later session.
-  async enable(context: common.UIAbilityContext, prepare: boolean = false): Promise<void> {
+  // Prepared after local screen approval or explicitly enabled during a session.
+  async enable(context: common.UIAbilityContext, prepare: boolean = false, interactive: boolean = true): Promise<void> {
     if (!foreground || this.mode !== SyncMode.Off || (!prepare && !this.live())) { return }
     const epoch = ++this.epoch
     this.mode = SyncMode.Requesting
@@ -81,6 +83,7 @@ export class ClipboardSync {
     try {
       this.token = context.applicationInfo.accessTokenId
       if (!this.granted()) {
+        if (!interactive) { this.stop(); return }
         const result = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(context, [READ])
         if (epoch !== this.epoch) { return }
         if (result.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED || !this.granted()) {
@@ -117,6 +120,19 @@ export class ClipboardSync {
       this.log('enable', (err as BusinessError).code)
       this.stop(tr('系统未允许自动读取或监听，请用「粘贴」手动发送。'))
     }
+  }
+
+  // Keep only the current lease's opt-in. Discard any read in flight and take
+  // a new change-count baseline after the next authenticated first frame.
+  pauseForReconnect(): void {
+    if (this.mode !== SyncMode.Enabled) { return }
+    const token = this.token
+    const permitted = this.granted()
+    this.stop()
+    if (!permitted) { return }
+    this.token = token
+    this.mode = SyncMode.Armed
+    this.report(this.mode, tr('等待加密重连，待机时不读取'))
   }
 
   stop(info: string = ''): void {

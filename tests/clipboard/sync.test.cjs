@@ -227,3 +227,103 @@ test('revocation and error 201 unsubscribe, diagnostic contains no text', async 
     assert.deepEqual(t.sent, [])
   }
 })
+test('encrypted reconnect drops pending reads and standby changes, no repeat dialog', async () => {
+  const t = setup()
+  await t.sync.enable(context, true)
+  t.sync.start()
+  await t.copy('first')
+  const pending = t.copy('disconnected')
+  t.live = false
+  t.sync.pauseForReconnect()
+  await pending
+  assert.equal(t.mode, t.api.SyncMode.Armed)
+  assert.ok(!t.listener)
+  const count = t.reads
+  await t.copy('while waiting')
+  t.live = true
+  t.sync.start()
+  t.listener()
+  await tick()
+  assert.equal(t.reads, count)
+  await t.copy('second')
+  assert.deepEqual(t.sent, ['first', 'second'])
+  assert.equal(t.calls, 1)
+  t.sync.stop()
+  t.sync.pauseForReconnect()
+  t.sync.start()
+  assert.ok(!t.listener)
+})
+test('revoked permission during standby cancels resume and never auto-prompts', async () => {
+  const t = setup()
+  t.granted = true
+  await t.sync.enable(context, true, false)
+  t.sync.start()
+  t.sync.pauseForReconnect()
+  t.granted = false
+  t.sync.start()
+  await t.sync.enable(context, true, false)
+  assert.equal(t.mode, t.api.SyncMode.Off)
+  assert.equal(t.calls, 0)
+  assert.ok(!t.listener)
+})
+function permissions() {
+  const t = { grant: false, status: 1, prompts: [], saved: new Map() }
+  const store = {
+    getSync: (key, fallback) => t.saved.get(key) ?? fallback,
+    putSync: (key, value) => t.saved.set(key, value),
+    flushSync: () => {}
+  }
+  const manager = {
+    getSelfPermissionStatus: () => t.status,
+    checkAccessTokenSync: () => t.grant ? 0 : -1,
+    openPermissionOnSetting: async (_, name) => t.prompts.push(name),
+    requestPermissionsFromUser: async () => t.prompts.push('request'),
+    requestPermissionOnSetting: async () => t.prompts.push('settings')
+  }
+  const api = {}
+  const kits = {
+    '@kit.AbilityKit': { abilityAccessCtrl: {
+      createAtManager: () => manager, GrantStatus: { PERMISSION_GRANTED: 0 },
+      PermissionStatus: { DENIED: -1, INVALID: 2, RESTRICTED: 3 }
+    } },
+    '@kit.ArkData': { preferences: { getPreferencesSync: () => store } }
+  }
+  new Function('exports', 'require', compile('HostPermissions'))(api, id => kits[id])
+  t.api = api
+  return t
+}
+test('preferences retain only the selected ID and cannot stand in for a system grant', () => {
+  const t = permissions()
+  assert.equal(t.api.saveTarget(context, '111222333'), false)
+  t.grant = true
+  assert.equal(t.api.saveTarget(context, 'bad id'), false)
+  assert.equal(t.api.saveTarget(context, '111222333'), true)
+  assert.deepEqual([...t.saved.values()], ['111222333'])
+  assert.equal(t.api.savedTarget(context), '111222333')
+  t.grant = false
+  assert.equal(t.api.hasGrant(context, t.api.CLIP), false)
+  assert.equal(t.api.saveTarget(context, ''), true)
+  assert.equal(t.api.savedTarget(context), '')
+})
+test('manual screen settings, clipboard denial and existing grant use distinct routes', async () => {
+  const t = permissions()
+  await t.api.managePermission(context, true)
+  assert.equal(t.api.hasGrant(context, t.api.SCREEN), false)
+  await t.api.managePermission(context, false)
+  t.status = -1
+  await t.api.managePermission(context, false)
+  t.grant = true
+  await t.api.managePermission(context, false)
+  assert.deepEqual(t.prompts, ['ohos.permission.CUSTOM_SCREEN_RECORDING', 'request', 'settings'])
+})
+test('unsupported recording permissions never report a grant', () => {
+  const t = permissions()
+  for (const status of [2, 3]) {
+    t.status = status
+    assert.equal(t.api.screenRestricted(), true)
+    assert.equal(t.api.hasGrant(context, t.api.SCREEN), false)
+  }
+  t.status = 1
+  assert.equal(t.api.screenRestricted(), false)
+  assert.equal(t.prompts.length, 0)
+})

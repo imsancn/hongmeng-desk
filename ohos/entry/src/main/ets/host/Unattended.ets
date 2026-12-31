@@ -35,8 +35,8 @@ export function stageTitle(s: HostStatus): string {
     case Phase.Capturing: return tr('正在发送首帧')
     case Phase.Sharing: return s.control === 1 ? tr('远程操作中') : tr('远程观看中')
     case Phase.Reconnecting: return tr('准备恢复待机')
-    case Phase.Setup: return tr('核对访问码')
-    case Phase.Arming: return tr('采屏授权')
+    case Phase.Setup:
+    case Phase.Arming: return tr('屏幕权限')
     case Phase.Ready: return tr('待本机开启')
     default: return tr('已停止')
   }

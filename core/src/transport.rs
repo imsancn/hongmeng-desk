@@ -185,6 +185,12 @@ impl Channel {
         send(&mut self.socket, self.cipher.as_mut(), &packet(body))
     }
 
+    // Authenticated host sessions tolerate oversized sync frames (e.g. screenshot
+    // clipboards) by draining them instead of closing the connection.
+    pub fn skip_oversized_frames(&mut self) {
+        self.codec.set_skip_oversized(true);
+    }
+
     pub fn read<M: Proto>(&mut self) -> io::Result<Option<M>> {
         let mut frame = if let Some(frame) = self.codec.decode(&mut self.buffer)? {
             frame

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { common } from '@kit.AbilityKit'
 import { controller, host } from 'libentry.so'
 import { HostPanel } from '../host/HostPanel'
 import { ControllerPanel } from '../controller/ControllerPanel'
 import { AddressBookPanel } from '../shared/AddressBookPanel'
 import { selfInfo } from '../shared/AboutPanel'
 import { SettingsPanel } from '../shared/Appearance'
+import { writeLocalText } from '../shared/ClipboardSync'
 import { tr } from '../shared/Language'
-import { OpenRequest, DeskPage } from '../shared/DeskStore'
+import { AddressBook, formatControllerId, OpenRequest, DeskPage } from '../shared/DeskStore'
 import { TEAL, SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
 import { Font, Radius, Space } from '../shared/Theme'
@@ -20,16 +22,46 @@ struct Index {
   @StorageProp('language') private language: string = 'zh'
   @Provide layout: LayoutState = new LayoutState()
   @State private localIp: string = ''
+  @State private localId: string = ''
+  @State private idFailed: boolean = false
   private version: string = selfInfo()?.versionName ?? ''
   private previous: DeskPage = DeskPage.Control
   private request: OpenRequest = new OpenRequest()
+  private book: AddressBook | undefined
 
   aboutToAppear(): void {
     this.refreshAddress()
+    this.loadLocalId()
   }
 
   private refreshAddress(): void {
     this.localIp = host.addresses()[0] || ''
+  }
+
+  private async loadLocalId(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext
+      if (!this.book) { this.book = new AddressBook(context) }
+      this.localId = await this.book.controllerId()
+      this.idFailed = false
+    } catch {
+      this.idFailed = true
+    }
+  }
+
+  private async copyLocalId(): Promise<void> {
+    if (!this.localId) { return }
+    let message = tr('已复制本机 ID')
+    try {
+      await writeLocalText(this.localId)
+    } catch {
+      message = tr('无法复制，请手动记录。')
+    }
+    try {
+      this.getUIContext().getPromptAction().showToast({ message })
+    } catch {
+      // Ignore toast failures when the window is closing.
+    }
   }
 
   private open(target: DeskPage, request: OpenRequest = new OpenRequest()): void {
@@ -155,23 +187,73 @@ struct Index {
   }
 
   @Builder
+  CopyId() {
+    Button({ type: ButtonType.Normal }) {
+      Image($r('app.media.ic_clipboard')).width(15).height(15).colorFilter(iconTint(this.getUIContext(), BODY))
+    }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } })
+      .width(26).height(24).backgroundColor(Color.Transparent).borderRadius(6)
+      .accessibilityText(tr('复制本机 ID')).onClick(() => { this.copyLocalId() })
+  }
+
+  @Builder
+  IdBlock(compact: boolean) {
+    Column({ space: 2 }) {
+      Text(tr('本机 ID')).fontSize(compact ? Font.Caption : Font.Body).fontColor(BODY)
+      Row({ space: 4 }) {
+        Text(this.localId ? formatControllerId(this.localId) : (this.idFailed ? tr('暂不可用') : tr('正在准备…')))
+          .fontWeight(FontWeight.Bold).fontColor(INK).maxLines(1)
+          .minFontSize(13).maxFontSize(compact ? 19 : 24).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.localId.length > 0) { this.CopyId() }
+      }.alignItems(VerticalAlign.Center)
+    }.alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  IpBlock(compact: boolean) {
+    Column({ space: 2 }) {
+      Row({ space: 5 }) {
+        Text(tr('本机 IP')).fontSize(compact ? Font.Caption : Font.Body).fontColor(BODY)
+        this.RefreshAddress()
+      }.alignItems(VerticalAlign.Center)
+      Text(this.localIp || tr('暂无局域网地址')).fontWeight(FontWeight.Bold).fontColor(INK)
+        .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (compact ? 19 : 24) : 16)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }.alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   LocalDevice() {
     Row({ space: Space.M }) {
       if (this.layout.tiny) {
-        Row({ space: 6 }) {
-          Text(tr('本机 IP')).fontSize(Font.Body).fontColor(BODY)
-          Text(this.localIp || tr('暂无地址')).fontWeight(FontWeight.Bold).fontColor(INK)
-            .maxLines(1).minFontSize(13).maxFontSize(17).layoutWeight(1)
-          this.RefreshAddress()
+        Column({ space: 2 }) {
+          Row({ space: 6 }) {
+            Text(tr('本机 ID')).fontSize(Font.Caption).fontColor(BODY)
+            Text(this.localId ? formatControllerId(this.localId) : (this.idFailed ? tr('暂不可用') : tr('正在准备…')))
+              .fontWeight(FontWeight.Bold).fontColor(INK).maxLines(1)
+              .minFontSize(12).maxFontSize(15).layoutWeight(1)
+            if (this.localId.length > 0) { this.CopyId() }
+          }.width('100%')
+          Row({ space: 6 }) {
+            Text(tr('本机 IP')).fontSize(Font.Caption).fontColor(BODY)
+            Text(this.localIp || tr('暂无地址')).fontWeight(FontWeight.Bold).fontColor(INK)
+              .maxLines(1).minFontSize(12).maxFontSize(15).layoutWeight(1)
+            this.RefreshAddress()
+          }.width('100%')
         }.layoutWeight(1)
       } else {
-        Column({ space: this.layout.short ? 0 : 4 }) {
-          Row({ space: 5 }) {
-            Text(tr('本机 IP')).fontSize(Font.Body).fontColor(BODY)
-            this.RefreshAddress()
+        Column({ space: this.layout.short ? 4 : 8 }) {
+          if (this.layout.narrow) {
+            Column({ space: 6 }) {
+              this.IdBlock(true)
+              this.IpBlock(true)
+            }.width('100%').alignItems(HorizontalAlign.Start)
+          } else {
+            Row({ space: 24 }) {
+              this.IdBlock(this.layout.short)
+              Column() { this.IpBlock(this.layout.short) }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            }.width('100%').alignItems(VerticalAlign.Bottom)
           }
-          Text(this.localIp || tr('暂无局域网地址')).fontWeight(FontWeight.Bold).fontColor(INK)
-            .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.layout.short || this.layout.narrow ? 21 : 30) : 18)
           if (!this.layout.short && !this.layout.narrow) { this.ShareButton() }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }

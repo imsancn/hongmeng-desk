@@ -525,3 +525,75 @@ fn encrypted_session_needs_local_approval_and_stops_on_peer_close() {
     assert_eq!(worker.join().unwrap(), Ok(()));
     assert_eq!(h.lock().phase, Phase::Ended);
 }
+
+#[test]
+fn oversized_clipboard_sync_frame_is_skipped_without_ending_session() {
+    let h = Arc::new(host(false));
+    let server = Arc::clone(&h);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    drop(listener);
+    let worker = thread::spawn(move || {
+        let result = protocol::serve(&server, stream, "loopback".into());
+        server.finish(result.err().unwrap_or(Failure::None));
+        result
+    });
+    let mut client = Channel::new(socket, IN_LIMIT).unwrap();
+    let Body::Hash(challenge) = next(&mut client) else {
+        panic!("missing challenge")
+    };
+    let mut request = login(1, 0, PreferCodec::VP8);
+    request.password =
+        crypto::hash_password(&h.lock().password, &challenge.salt, &challenge.challenge).into();
+    client.write(Body::LoginRequest(request)).unwrap();
+    let Body::LoginResponse(wait) = next(&mut client) else {
+        panic!("missing consent prompt")
+    };
+    assert_eq!(wait.error(), "No Password Access");
+    assert!(h.approve());
+    h.capture_started();
+    assert!(h.submit(Codec::Vp8, b"fixture", 35, true));
+    let Body::LoginResponse(accepted) = next(&mut client) else {
+        panic!("missing peer details")
+    };
+    assert!(accepted.has_peer_info());
+    loop {
+        match next(&mut client) {
+            Body::Misc(misc) => assert!(!misc.permission_info().enabled),
+            Body::VideoFrame(frame) => {
+                assert_eq!(frame.vp8s().frames[0].data.as_ref(), b"fixture");
+                break;
+            }
+            _ => panic!("unexpected server message"),
+        }
+    }
+    wait_until(|| h.lock().sent == 1);
+    assert!(h.lock().set_clipboard(true));
+    // RustDesk syncs a controller screenshot as an image clipboard frame that is
+    // far larger than the 128 KiB control-frame limit.
+    let mut clip = m::Clipboard::new();
+    clip.format = m::ClipboardFormat::ImagePng.into();
+    clip.content = Bytes::from(vec![7u8; IN_LIMIT + 4096]);
+    let mut multi = m::MultiClipboards::new();
+    multi.clipboards = vec![clip].into();
+    client.write(Body::MultiClipboards(multi)).unwrap();
+    client
+        .write(Body::Clipboard(m::Clipboard {
+            content: Bytes::copy_from_slice("继续".as_bytes()),
+            format: m::ClipboardFormat::Text.into(),
+            ..Default::default()
+        }))
+        .unwrap();
+    wait_until(|| h.lock().incoming.is_some());
+    assert_eq!(
+        h.lock().incoming.as_deref().map(String::as_str),
+        Some("继续")
+    );
+    assert_eq!(h.lock().phase, Phase::Sharing);
+    let mut close = m::Misc::new();
+    close.set_close_reason("done".into());
+    client.write(Body::Misc(close)).unwrap();
+    assert_eq!(worker.join().unwrap(), Ok(()));
+    assert_eq!(h.lock().phase, Phase::Ended);
+}

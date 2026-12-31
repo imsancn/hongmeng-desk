@@ -12,12 +12,14 @@ pub struct BytesCodec {
     state: DecodeState,
     raw: bool,
     max_packet_length: usize,
+    skip_oversized: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
 enum DecodeState {
     Head,
     Data(usize),
+    Skip(usize),
 }
 
 impl Default for BytesCodec {
@@ -32,6 +34,7 @@ impl BytesCodec {
             state: DecodeState::Head,
             raw: false,
             max_packet_length: usize::MAX,
+            skip_oversized: false,
         }
     }
 
@@ -43,7 +46,15 @@ impl BytesCodec {
         self.max_packet_length = n;
     }
 
-    fn decode_head(&mut self, src: &mut BytesMut) -> io::Result<Option<usize>> {
+    // When enabled, frames above the packet limit are drained without buffering
+    // instead of failing the stream. Used only after the host peer is authenticated
+    // so that large clipboard sync frames (for example screenshots) cannot drop
+    // the session, while handshake and login frames keep the strict limit.
+    pub fn set_skip_oversized(&mut self, enabled: bool) {
+        self.skip_oversized = enabled;
+    }
+
+    fn decode_head(&mut self, src: &mut BytesMut) -> io::Result<Option<DecodeState>> {
         if src.is_empty() {
             return Ok(None);
         }
@@ -63,7 +74,11 @@ impl BytesCodec {
         }
         n >>= 2;
         if n > self.max_packet_length {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Too big packet"));
+            if !self.skip_oversized {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "Too big packet"));
+            }
+            src.advance(head_len);
+            return Ok(Some(DecodeState::Skip(n)));
         }
         src.advance(head_len);
         // Do not reserve the full header-declared length: a peer can advertise a huge
@@ -72,7 +87,7 @@ impl BytesCodec {
             n.saturating_sub(src.len())
                 .min(MAX_PREALLOCATED_PAYLOAD_LEN),
         );
-        Ok(Some(n))
+        Ok(Some(DecodeState::Data(n)))
     }
 
     fn decode_data(&self, n: usize, src: &mut BytesMut) -> io::Result<Option<BytesMut>> {
@@ -96,23 +111,44 @@ impl Decoder for BytesCodec {
                 return Ok(None);
             }
         }
-        let n = match self.state {
-            DecodeState::Head => match self.decode_head(src)? {
-                Some(n) => {
-                    self.state = DecodeState::Data(n);
-                    n
+        loop {
+            match self.state {
+                DecodeState::Head => match self.decode_head(src)? {
+                    Some(state) => {
+                        self.state = state;
+                    }
+                    None => return Ok(None),
+                },
+                DecodeState::Data(n) => {
+                    return match self.decode_data(n, src)? {
+                        Some(data) => {
+                            self.state = DecodeState::Head;
+                            Ok(Some(data))
+                        }
+                        None => Ok(None),
+                    };
                 }
-                None => return Ok(None),
-            },
-            DecodeState::Data(n) => n,
-        };
-
-        match self.decode_data(n, src)? {
-            Some(data) => {
-                self.state = DecodeState::Head;
-                Ok(Some(data))
+                DecodeState::Skip(remaining) => {
+                    if remaining == 0 {
+                        self.state = DecodeState::Head;
+                        continue;
+                    }
+                    if src.is_empty() {
+                        return Ok(None);
+                    }
+                    let take = remaining.min(src.len());
+                    src.advance(take);
+                    let left = remaining - take;
+                    self.state = if left == 0 {
+                        DecodeState::Head
+                    } else {
+                        DecodeState::Skip(left)
+                    };
+                    if left != 0 {
+                        return Ok(None);
+                    }
+                }
             }
-            None => Ok(None),
         }
     }
 }
@@ -316,5 +352,29 @@ mod tests {
         assert!(matches!(decode_header_for(CAP), Ok(None)));
         // One byte over, and the frame dies on its header - before any of it has been buffered.
         assert!(decode_header_for(CAP + 1).is_err());
+    }
+
+    #[test]
+    fn skip_oversized_drains_frame_without_buffering_or_losing_next_frame() {
+        const CAP: usize = 128 * 1024;
+        let mut writer = BytesCodec::new();
+        let mut stream = BytesMut::new();
+        writer.encode(Bytes::from(vec![9u8; CAP + 4096]), &mut stream).unwrap();
+        writer.encode(Bytes::from_static(b"next"), &mut stream).unwrap();
+
+        let mut codec = BytesCodec::new();
+        codec.set_max_packet_length(CAP);
+        codec.set_skip_oversized(true);
+        let mut buf = BytesMut::new();
+        let mut decoded = Vec::new();
+        for chunk in stream.chunks(7777) {
+            buf.extend_from_slice(chunk);
+            while let Some(frame) = codec.decode(&mut buf).unwrap() {
+                decoded.push(frame.to_vec());
+            }
+            assert!(buf.capacity() <= MAX_PREALLOCATED_PAYLOAD_LEN * 4);
+        }
+        assert_eq!(decoded, vec![b"next".to_vec()]);
+        assert!(buf.is_empty());
     }
 }

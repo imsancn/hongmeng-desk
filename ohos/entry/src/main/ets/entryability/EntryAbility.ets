@@ -19,7 +19,10 @@ export default class EntryAbility extends UIAbility {
     } catch { this.closeSessions() }
   }
 
-  onForeground(): void { clipboardForeground(true) }
+  onForeground(): void {
+    clipboardForeground(true)
+    AppStorage.setOrCreate('permissionRefresh', Date.now())
+  }
   onBackground(): void {
     clipboardForeground(false)
     host.background()

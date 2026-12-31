@@ -61,7 +61,7 @@ export struct AboutPanel {
       Text(tr('开鸿无界（OHDesk）是面向开源鸿蒙系统的远程桌面软件，支持远程控制、屏幕共享和无人值守访问。', this.language))
         .width('100%').fontSize(Font.Body).lineHeight(22).fontColor(BODY)
       Divider().color(LINE)
-      Text(tr('「在这个混乱的世界中，用心创作！」—— RustDesk', this.language))
+      Text(tr('在这个混乱的世界中，用心创造！', this.language))
         .width('100%').padding(Space.M).borderRadius(Radius.M)
         .fontSize(Font.BodyL).fontWeight(FontWeight.Bold).fontColor(TEAL).backgroundColor(BANNER_START)
     }.width('100%').padding(Space.L).alignItems(HorizontalAlign.Start)

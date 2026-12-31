@@ -130,6 +130,7 @@ export struct PasteTextButton {
 
 @Component
 export struct ClipSyncControls {
+  @Prop repeat: boolean = false
   @Prop mode: SyncMode = SyncMode.Off
   @Prop info: string = ''
   @Prop encrypted: boolean = false
@@ -140,15 +141,25 @@ export struct ClipSyncControls {
   build() {
     Column({ space: 6 }) {
       if (this.encrypted || this.host) {
-        Row({ space: 10 }) {
-          DeskButton({ label: this.mode === SyncMode.Enabled || this.mode === SyncMode.Armed ? tr('停止自动同步') :
-            (this.mode === SyncMode.Requesting ? tr('取消授权请求') : tr('授权自动同步')),
-            buttonSize: ButtonSize.S, variant: this.mode === SyncMode.Enabled ? ButtonVariant.Secondary : ButtonVariant.Primary,
-            onPress: () => { this.onToggle() } })
-          Text(this.info || tr('手动发送')).fontSize(Font.Caption).fontColor(BODY).layoutWeight(1)
-        }.width('100%')
+        if (this.preparing && this.mode === SyncMode.Armed) {
+          Row({ space: 8 }) {
+            Text('✓ ' + tr('已获取剪贴板授权'))
+              .fontSize(Font.Caption).fontWeight(FontWeight.Medium).fontColor(TEAL)
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 }).borderRadius(Radius.S).backgroundColor(SOFT)
+            TextAction({ label: tr('取消授权'), color: BODY, onPress: () => { this.onToggle() } })
+          }.width('100%')
+          Text(this.info || tr('手动发送')).fontSize(Font.Caption).fontColor(BODY).width('100%')
+        } else {
+          Row({ space: 10 }) {
+            DeskButton({ label: this.mode === SyncMode.Enabled || this.mode === SyncMode.Armed ? tr('停止自动同步') :
+              (this.mode === SyncMode.Requesting ? tr('取消授权请求') : tr('获取剪贴板授权')),
+              buttonSize: ButtonSize.S, variant: this.mode === SyncMode.Off ? ButtonVariant.Primary : ButtonVariant.Secondary,
+              onPress: () => { this.onToggle() } })
+            Text(this.info || tr('手动发送')).fontSize(Font.Caption).fontColor(BODY).layoutWeight(1)
+          }.width('100%')
+        }
         Text((this.encrypted ? '' : tr('局域网传输未加密。')) +
-          (this.preparing ? tr('仅首次连接有效，断开即停止。') : tr('仅本次连接有效。')) +
+          (this.repeat ? tr('本轮加密重连可恢复同步。') : (this.preparing ? tr('仅首次连接有效，断开即停止。') : tr('仅本次连接有效。'))) +
           (this.host ? tr('新复制的纯文本会自动发给主控，可能包含密码。后台受限时，切回窗口同步最新一条。') :
             tr('开启后新复制的纯文本将发给对方，可能包含密码。切回窗口时同步最新一条。')))
           .fontSize(Font.Caption).fontColor(MUTED)

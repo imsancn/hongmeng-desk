@@ -122,7 +122,7 @@ try {
     $profile.'bundle-info'.apl = 'normal'
     $profile.'bundle-info'.'app-feature' = 'hos_normal_app'
     # Debug ACL eligibility only. Runtime consent is still required for every new user grant.
-    $profile.acls.'allowed-acls' = @('ohos.permission.READ_PASTEBOARD')
+    $profile.acls.'allowed-acls' = @('ohos.permission.READ_PASTEBOARD','ohos.permission.CUSTOM_SCREEN_RECORDING')
     $profile.permissions.'restricted-permissions' = @()
     if ($profile.type -cne 'debug' -or $profile.'debug-info'.'device-id-type' -cne 'udid') {
         throw 'Expected a debug profile with UDID filtering'
@@ -136,8 +136,9 @@ try {
     if (!$check.verifiedPassed) { throw 'SDK refused the signed debug profile' }
     $verified = $check.content
     $acl = @($verified.acls.'allowed-acls')
-    if ($verified.'bundle-info'.apl -cne 'normal' -or $acl.Count -ne 1 -or
-        $acl[0] -cne 'ohos.permission.READ_PASTEBOARD') { throw 'Unexpected debug ACL or APL' }
+    if ($verified.'bundle-info'.apl -cne 'normal' -or $acl.Count -ne 2 -or
+        $acl -cnotcontains 'ohos.permission.READ_PASTEBOARD' -or
+        $acl -cnotcontains 'ohos.permission.CUSTOM_SCREEN_RECORDING') { throw 'Unexpected debug ACL or APL' }
     Invoke-SdkSigning 'sign-app' ($keyArgs + $alg + @('-mode','localSign','-appCertFile',$chain,
         '-profileFile',"$tmp\debug.p7b",'-inFile',$hap,'-outFile',"$tmp\host.hap",'-compatibleVersion','23','-signCode','1'))
     Invoke-SdkSigning 'verify-app' @('-inFile',"$tmp\host.hap",'-outCertChain',"$tmp\verified.cer",'-outProfile',"$tmp\embedded.p7b")

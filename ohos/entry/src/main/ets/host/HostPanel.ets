@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tr } from '../shared/Language'
 import { common } from '@kit.AbilityKit'
-import { ClipboardSync, SyncMode, writeLocalText } from '../shared/ClipboardSync'
+import { CLIP, hasGrant, savedTarget, saveTarget } from '../shared/HostPermissions'
+import { ClipboardSync, SyncMode, clipboardInForeground, writeLocalText } from '../shared/ClipboardSync'
 import { host as native, HostStatus } from 'libentry.so'
 import { AddressBook, Contact, normalizeId, LinkMode as Method, METHODS, OpenRequest, ServerProfile } from '../shared/DeskStore'
 import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
@@ -10,7 +11,7 @@ import { CUSTOM_DURATION, DURATION_NAMES, DURATION_UNITS, durationLimit, duratio
   historyLine, lastIssue, stageTitle } from './Unattended'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { StepFlow, ConfirmButton, ClipSyncControls, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { DeskCheck, StepFlow, ConfirmButton, ClipSyncControls, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 @Component
@@ -47,7 +48,6 @@ export struct HostPanel {
   @State private durationIndex: number = 0
   @State private customAmount: string = ''
   @State private customUnit: number = 0
-  @State private acknowledged: boolean = false
   @State private events: string[] = []
   @State private historyError: boolean = false
   private loggingLease: boolean = false
@@ -60,6 +60,8 @@ export struct HostPanel {
   private generation: number = 0
   @State private syncMode: SyncMode = SyncMode.Off
   @State private syncInfo: string = ''
+  @State private rememberSync: boolean = false
+  @State private clipboardAfterScreen: boolean = false
   private sync = new ClipboardSync((): boolean => {
     const current = native.status()
     return current.phase === Phase.Sharing && current.clipboard === 1 && this.syncTransportAllowed(current) &&
@@ -195,7 +197,8 @@ export struct HostPanel {
     if (this.method !== Method.Lan && !this.filesDir) { this.notify(reason(4), true); return }
     this.notify('')
     this.generation++
-    this.acknowledged = false
+    this.clipboardAfterScreen = false
+    this.rememberSync = false
     const rc = native.begin(this.method, this.address(), this.profile.hbbr.trim(), this.profile.key.trim(), this.filesDir, this.encoder,
       this.unattended ? this.targetId : '', minutes)
     if (rc !== 0) {
@@ -204,6 +207,11 @@ export struct HostPanel {
         if (this.unattended) { this.showSettings = true }
       }
       this.notify(this.configError(rc), true)
+      return
+    }
+    // begin() synchronously prepares the lease. Only arm() asks the OS to capture the screen.
+    if (this.unattended && !native.arm()) {
+      this.stop(tr('无法开始预授权，请重新准备。'), true)
       return
     }
     if (this.unattended && this.book && this.targetId) {
@@ -238,7 +246,8 @@ export struct HostPanel {
     }
     if (next.phase !== this.state.phase || next.sessions !== this.state.sessions) {
       this.scroll.scrollEdge(Edge.Top)
-      this.password = native.text(Field.Password)
+      const preparingLease = next.phase === Phase.Setup || next.phase === Phase.Arming || next.phase === Phase.Ready
+      this.password = preparingLease ? '' : native.text(Field.Password)
       this.peer = native.text(Field.Peer)
       this.peerId = native.text(Field.PeerId)
       this.notify('')
@@ -246,27 +255,38 @@ export struct HostPanel {
       this.fps = '—'
       this.rate = '—'
     }
-    if (next.phase === Phase.Ready && this.state.phase !== Phase.Ready && next.grant === 0) {
-      const rc = native.requestInput()
-      next = native.status()
-      if (rc === 0) {
-        this.notify(tr('默认开启键鼠与剪贴板：请在系统弹窗确认键鼠授权（取消则以只读方式开启）。'))
-      } else {
-        this.notify(tr('无法自动申请键鼠授权，系统返回 ') + rc + tr('，可手动申请或以只读方式开启。'), true)
+    if (next.phase === Phase.Ready && this.state.phase !== Phase.Ready) {
+      // The native lease starts with clipboard exchange allowed. Keep it off until the OS grants access.
+      if (!native.clipboard(false)) {
+        this.stop(tr('无法更改剪贴板权限。'), true)
+        return
       }
+      next = native.status()
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      const saved = savedTarget(ctx)
+      this.rememberSync = this.method !== Method.Lan && saved === this.targetId && hasGrant(ctx, CLIP)
+      // A stored preset is not transferable to another controller or to a plain connection.
+      this.clipboardAfterScreen = this.rememberSync
     }
-    if (next.phase === Phase.Ready && next.grant !== this.state.grant) {
-      if (next.grant === 2) { this.notify(tr('系统键鼠授权已确认。开启前仍可改为只读。')) }
-      if (next.grant === 0) { this.notify(tr('未授权键鼠，可以只读方式开启。')) }
+    if (next.phase === Phase.Ready && next.grant === 2 && this.state.grant !== 2) {
+      this.notify(tr('系统键鼠授权已确认。开启前仍可改为只读。'))
+    }
+    if (next.phase === Phase.Ready && next.grant === 0 && this.state.grant !== 0) {
+      this.notify(tr('未授权键鼠，可以只读方式开启。'))
     }
     const clipActive = next.phase === Phase.Sharing && next.clipboard === 1
     const syncActive = clipActive && this.syncTransportAllowed(next)
-    const preparing = next.unattended === 1 && next.phase !== Phase.Sharing &&
-      next.clipboardPregranted === 1 && next.sessions === 0
-    const startSync = this.syncMode === SyncMode.Armed && next.sessions === 1 && syncActive
+    const repeat = this.rememberSync && this.method !== Method.Lan && next.unattended === 1 &&
+      next.clipboardPregranted === 1 && next.leaseSeconds !== 0
+    const switched = next.sessions !== this.state.sessions
+    if (repeat && (next.phase !== Phase.Sharing || switched)) { this.sync.pauseForReconnect() }
+    const preparing = next.phase === Phase.Ready || (next.unattended === 1 && next.clipboardPregranted === 1 &&
+      (repeat || (next.sessions === 0 && next.phase !== Phase.Sharing)))
+    const startSync = this.syncMode === SyncMode.Armed && syncActive &&
+      (next.sessions === 1 || (repeat && next.encrypted === 1 && next.sessions > 1))
     if (this.syncMode === SyncMode.Requesting && next.control === 1) { this.sync.stop() }
-    if (!startSync && !preparing && (!syncActive || next.sessions !== this.state.sessions) &&
-      (this.syncMode !== SyncMode.Off || this.syncInfo)) { this.sync.stop() }
+    if (!startSync && (!preparing || this.syncMode === SyncMode.Enabled) &&
+      (!syncActive || switched) && (this.syncMode !== SyncMode.Off || this.syncInfo)) { this.sync.stop() }
     if (clipActive && next.text === 1) {
       const incoming = native.text(Field.ReceivedText)
       if (incoming.length > 0) {
@@ -297,6 +317,11 @@ export struct HostPanel {
       }
     }
     this.state = next
+    // The screen dialog may briefly take the foreground. Start exactly once after it closes.
+    if (next.phase === Phase.Ready && this.clipboardAfterScreen && clipboardInForeground()) {
+      this.clipboardAfterScreen = false
+      this.requestClipboard(false)
+    }
     if (startSync) { this.sync.start() }
   }
 
@@ -308,6 +333,7 @@ export struct HostPanel {
     this.deviceId = ''
     this.publicKey = ''
     this.sync.stop()
+    this.clipboardAfterScreen = false
     this.peer = ''
     this.peerId = ''
     this.confirmedLan = false
@@ -317,7 +343,6 @@ export struct HostPanel {
       this.logEvent(message.substring(0, 62))
       this.loggingLease = false
     }
-    this.acknowledged = false
     this.showDetails = false
     if (!this.unattended) { this.targetId = '' }
     this.durationIndex = 0
@@ -343,16 +368,8 @@ export struct HostPanel {
     this.refresh()
   }
 
-  private arm(): void {
-    if (!this.acknowledged || this.state.phase !== Phase.Setup) { return }
-    this.acknowledged = false
-    if (!screenActive()) { this.stop(tr('无法确认当前亮屏状态，请重新准备。'), true); return }
-    if (!native.arm()) { this.stop(tr('无法开始预授权，请重新准备。'), true); return }
-    this.refresh()
-  }
-
   private activate(): void {
-    if (this.state.phase !== Phase.Ready || this.state.grant === 1) { return }
+    if (this.state.phase !== Phase.Ready || this.state.grant === 1 || this.clipboardBusy()) { return }
     if (!screenActive()) { this.stop(tr('无法确认当前亮屏状态，请重新准备。'), true); return }
     if (!native.activate(this.state.grant === 2)) {
       this.refresh()
@@ -364,6 +381,37 @@ export struct HostPanel {
     this.refresh()
   }
 
+  private clipboardBusy(): boolean {
+    return this.clipboardAfterScreen || this.syncMode === SyncMode.Requesting
+  }
+
+  private setRemember(value: boolean): void {
+    if (this.rememberSync === value) { return }
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    if (saveTarget(ctx, value ? this.targetId : '')) {
+      this.rememberSync = value
+    } else {
+      if (!value) { this.rememberSync = false }
+      this.notify(tr('无法保存设置，请重试。'), true)
+    }
+  }
+
+  private async requestClipboard(interactive: boolean = true): Promise<void> {
+    if (this.state.phase !== Phase.Ready || this.syncMode !== SyncMode.Off) { return }
+    const epoch = this.generation
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    if (!interactive && !hasGrant(ctx, CLIP)) { this.rememberSync = false; return }
+    await this.sync.enable(ctx, true, interactive)
+    if (epoch !== this.generation || native.status().phase !== Phase.Ready) { return }
+    if (this.clipboardCardSelected()) {
+      if (!native.clipboard(true)) {
+        this.sync.stop()
+        this.notify(tr('无法更改剪贴板权限。'), true)
+      }
+      this.refresh()
+    }
+  }
+
   private control(): void {
     if (this.state.grant !== 0) {
       native.revoke()
@@ -372,19 +420,39 @@ export struct HostPanel {
     }
     const rc = native.requestInput()
     this.refresh()
-    if (rc !== 0) { this.notify(tr('无法申请输入授权，系统返回 ') + rc, true) }
-    else { this.notify(tr('请在本机确认系统键鼠授权。')) }
+    if (rc !== 0) {
+      this.notify(tr('无法申请输入授权，系统返回 ') + rc, true)
+    } else {
+      this.notify(tr('请在本机确认系统键鼠授权。'))
+    }
   }
 
   private clipToggle(): void {
     const enabled = this.state.unattended === 1 ? this.state.clipboardPregranted : this.state.clipboard
-    if (enabled !== 0) { this.sync.stop() }
+    if (enabled !== 0) { this.setRemember(false); this.sync.stop() }
     if (!native.clipboard(enabled === 0)) { this.notify(tr('当前会话无法开启文本交换。'), true) }
     this.refresh()
   }
 
+  private clipboardCardSelected(): boolean {
+    return this.syncMode === SyncMode.Armed || this.syncMode === SyncMode.Enabled
+  }
+
+  private clipboardCardText(): string {
+    if (this.clipboardBusy()) { return tr('等待系统确认') }
+    if (this.clipboardCardSelected()) { return tr('已获取授权') }
+    return this.syncInfo ? tr('未获授权，点击重试') : tr('点击开启同步')
+  }
+
+  private toggleClipboardCard(): void {
+    if (this.state.phase !== Phase.Ready || this.clipboardBusy() || this.state.grant === 1) { return }
+    if (this.clipboardCardSelected()) { this.clipToggle() }
+    else { this.requestClipboard() }
+  }
+
   private toggleSync(): void {
     if (this.syncMode !== SyncMode.Off) {
+      this.setRemember(false)
       this.sync.stop()
       return
     }
@@ -492,22 +560,41 @@ export struct HostPanel {
   }
 
   @Builder
-  LeaseForm() {
-    DeskField({ label: tr('允许接入的主控 ID'), value: this.targetId,
+  ControllerField(dense: boolean) {
+    DeskField({ label: tr('允许接入的主控 ID'), value: this.targetId, dense: dense,
       hint: this.method === Method.Lan ? tr('原版 RustDesk 主界面 ID 或开鸿无界主控 ID') :
         (this.method === Method.Pinned ? tr('开鸿无界主控端显示的数字 ID') : tr('对方 RustDesk ID 或开鸿无界主控 ID')),
       limit: 32, onEdit: (v: string) => { this.targetId = v } })
-    if (this.contacts.length > 0) {
-      Scroll() {
-        Row({ space: 6 }) {
-          ForEach(this.contacts, (person: Contact) => {
-            Button(person.alias + ' · ' + person.id, { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).height(32).fontColor(TEAL).fontSize(13)
-              .backgroundColor(this.targetId === person.id ? SOFT : WASH)
-              .onClick(() => { this.targetId = person.id })
-          }, (person: Contact) => person.id)
+  }
+
+  @Builder
+  RecentControllers() {
+    Scroll() {
+      Row({ space: 6 }) {
+        ForEach(this.contacts, (person: Contact) => {
+          Button(person.alias + ' · ' + person.id, { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
+            .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } })
+            .borderRadius(8).height(32).fontColor(TEAL).fontSize(13)
+            .backgroundColor(this.targetId === person.id ? SOFT : WASH)
+            .onClick(() => { this.targetId = person.id })
+        }, (person: Contact) => person.id)
+      }
+    }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Auto)
+  }
+
+  @Builder
+  LeaseForm() {
+    if (this.layout.short && !this.layout.narrow) {
+      Row({ space: 10 }) {
+        Text(tr('主控 ID')).fontSize(14).fontColor(BODY)
+        Column() { this.ControllerField(true) }.layoutWeight(1)
+        if (this.contacts.length > 0) {
+          Column() { this.RecentControllers() }.width('34%')
         }
-      }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Auto)
+      }.width('100%')
+    } else {
+      this.ControllerField(false)
+      if (this.contacts.length > 0) { this.RecentControllers() }
     }
     Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column,
       alignItems: !this.layout.narrow ? ItemAlign.Center : ItemAlign.Start, justifyContent: FlexAlign.SpaceBetween }) {
@@ -587,54 +674,16 @@ export struct HostPanel {
       } else {
         this.LanForm()
       }
-      if (this.unattended) { this.LeaseForm() }
-      MainAction({ label: this.unattended ? tr('准备无人值守') : tr('生成一次性连接码'), dense: this.unattended && this.layout.short,
+      if (this.unattended) {
+        this.LeaseForm()
+        PanelNote({ text: tr('将共享整个主屏。在下一步选择是否同步剪贴板。') })
+      }
+      MainAction({ label: this.unattended ? tr('允许获取屏幕权限') : tr('生成一次性连接码'), dense: this.unattended && this.layout.short,
         ready: this.unattended ? (this.targetId.trim().length > 0 && this.selectedMinutes() !== 0 &&
           (this.method !== Method.Lan || this.confirmedLan)) :
           this.method !== Method.Lan || this.confirmedLan,
         onPress: () => { this.begin() } })
     }.width('100%').alignItems(HorizontalAlign.Start)
-  }
-
-  @Builder
-  LeaseCode() {
-    PanelHeading({ text: tr('请先记下访问码') })
-    if (this.method !== Method.Lan) {
-      DetailRow({ label: tr('本机设备 ID'), value: this.deviceId })
-    }
-    if (this.method !== Method.Relay) {
-      DetailRow({ label: tr('本机地址'), value: this.address() })
-    }
-    if (this.method === Method.Pinned) {
-      Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
-      DeskButton({ label: tr('复制本机公钥'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
-        onPress: () => { this.copy(this.publicKey) } })
-    }
-    Column({ space: 8 }) {
-      Text(tr('本次访问码 · 6 位数字')).fontSize(14).fontColor(CODE_CAPTION)
-      Row({ space: 10 }) {
-        Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
-          .fontSize(!this.layout.narrow ? 32 : 24).letterSpacing(2).fontColor(CODE_TEXT).layoutWeight(1)
-        Button(tr('复制访问码'), { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).fontSize(13).height(32).backgroundColor(CODE_ACTION).fontColor(ON_CODE)
-          .onClick(() => { this.copy(this.password) })
-      }.width('100%')
-      Text(tr('输入时无需空格。开启无人值守后也可随时在本页查看和复制。')).fontSize(13).fontColor(ON_CODE).lineHeight(20)
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor(CODE_BG)
-    DetailRow({ label: tr('允许的主控 ID'), value: this.targetId })
-    DetailRow({ label: tr('有效时长'), value: this.durationLabel() })
-    PanelNote({ text: this.method === Method.Lan ?
-      tr('原版 RustDesk 直接连接上方本机地址，在密码框输入 6 位访问码即可（未加密，仅限可信局域网）。') :
-      tr('主控连接本机时，在密码框输入上方访问码。请通过可信渠道传递，不要在被控电脑上保存。') })
-    Row({ space: 8 }) {
-      DeskCheck({ checked: this.acknowledged, label: tr('已核对主控 ID 并记下访问码'),
-        onToggle: (value: boolean) => { this.acknowledged = value } })
-      Text(tr('我已核对主控 ID 并记下访问码，了解将共享整个主屏。'))
-        .fontSize(14).fontColor(BODY).lineHeight(21).layoutWeight(1)
-        .onClick(() => { this.acknowledged = !this.acknowledged })
-    }.width('100%')
-    DeskButton({ label: tr('申请采屏授权'), variant: ButtonVariant.Primary, buttonSize: ButtonSize.L, span: '100%', ready: this.acknowledged,
-      onPress: () => { this.arm() } })
   }
 
   @Builder
@@ -654,57 +703,65 @@ export struct HostPanel {
   }
 
   @Builder
-  PermissionCard(title: string, description: string, selected: boolean, allowInput: boolean) {
+  ClipboardPermissionCard() {
     Button({ type: ButtonType.Normal }) {
       Column({ space: 6 }) {
-        Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(selected ? TEAL : INK)
-        Text(description).fontSize(13).fontColor(BODY)
+        Text(tr('剪贴板授权')).fontSize(16).fontWeight(FontWeight.Medium)
+          .fontColor(this.clipboardCardSelected() ? TEAL : INK)
+        Text(this.clipboardCardText()).fontSize(13).fontColor(BODY)
       }.width('100%')
     }.layoutWeight(1).height(72).borderRadius(10)
-      .backgroundColor(selected ? SOFT : WASH).border({ width: 1, color: selected ? TEAL : LINE })
+      .backgroundColor(this.clipboardCardSelected() ? SOFT : WASH)
+      .border({ width: 1, color: this.clipboardCardSelected() ? TEAL : LINE })
       .hoverEffect(HoverEffect.Highlight)
       .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } })
-      .accessibilityText(title + '，' + description + (selected ? tr('，已选中') : ''))
-      .onClick(() => {
-        if (allowInput && this.state.grant === 0) { this.control() }
-        if (!allowInput && this.state.grant !== 0) { this.control() }
-      })
+      .accessibilityText(tr('剪贴板授权') + '，' + this.clipboardCardText() + (this.clipboardCardSelected() ? tr('，已选中') : ''))
+      .enabled(!this.clipboardBusy() && this.state.grant !== 1)
+      .onClick(() => { this.toggleClipboardCard() })
   }
 
   @Builder
   LeaseReady() {
-    PanelHeading({ text: tr('选择本次权限') })
-    PanelNote({ text: tr('系统采屏已启动，目前尚未开放网络。开启后，在有效期内通过验证的主控可以直接连接和重连。') })
-
+    PanelHeading({ text: tr('确认无人值守') })
     DetailRow({ label: tr('允许的主控 ID'), value: this.targetId })
     DetailRow({ label: tr('有效时长'), value: this.durationLabel() })
-    this.AccessCodeCard()
-
     Row({ space: 12 }) {
-      this.PermissionCard(tr('只读（推荐）'), tr('仅查看屏幕'), this.state.grant === 0, false)
-      this.PermissionCard(tr('允许键鼠'), this.state.grant === 1 ? tr('等待系统确认') :
-        (this.state.grant === 2 ? tr('已获系统授权') : tr('申请系统授权')), this.state.grant !== 0, true)
+      Column({ space: 6 }) {
+        Text(tr('屏幕权限')).fontSize(16).fontWeight(FontWeight.Medium).fontColor(TEAL)
+        Text(tr('已获取授权')).fontSize(13).fontColor(BODY)
+      }.layoutWeight(1).height(72).justifyContent(FlexAlign.Center)
+        .backgroundColor(SOFT).borderRadius(10).border({ width: 1, color: TEAL })
+      this.ClipboardPermissionCard()
+    }.width('100%')
+    if (this.clipboardCardSelected()) {
+      if (this.method !== Method.Lan) {
+        Row({ space: 6 }) {
+          DeskCheck({ checked: this.rememberSync, label: tr('记住此主控的剪贴板同步偏好'),
+            onToggle: (value: boolean) => { this.setRemember(value) } })
+          Text(tr('记住此主控的剪贴板同步偏好')).fontSize(14).fontColor(BODY).layoutWeight(1)
+            .onClick(() => { this.setRemember(!this.rememberSync) })
+        }.width('100%')
+      }
+      PanelNote({ text: this.rememberSync ? tr('仅在本机开启值守后生效。加密重连时同步新复制的文本，待机时不读取。') :
+        tr('首次连接时自动同步新复制的文本，待机时不读取。点击剪贴板卡片可关闭。') })
+    } else if (this.syncInfo && !this.clipboardBusy()) {
+      PanelNote({ text: tr('剪贴板未授权，可点击重试或直接开启值守。') })
+    } else if (!this.clipboardBusy()) {
+      PanelNote({ text: tr('点击剪贴板卡片可开启同步。若权限仍有效，无需重复授权。') })
+    }
+    Row({ space: 8 }) {
+      Text(tr('键鼠权限')).fontSize(14).fontColor(BODY)
+      Blank()
+      DeskButton({ label: this.state.grant === 0 ? tr('申请远程控制') :
+        (this.state.grant === 1 ? tr('取消输入申请') : tr('收回键鼠权限')),
+        variant: ButtonVariant.Secondary, buttonSize: ButtonSize.S, ready: !this.clipboardBusy(),
+        onPress: () => { this.control() } })
     }.width('100%')
     PanelNote({ text: this.state.grant === 2 ? tr('主控可以操作键盘和鼠标，包含其他可见应用。收回后本次不能重新授予。') :
       tr('保持只读时，对方只能查看主屏，无法操作键盘和鼠标。') })
-    Row({ space: 8 }) {
-      DeskCheck({ checked: this.state.clipboardPregranted === 1, label: tr('允许共享文本剪贴板'),
-        onToggle: (checked: boolean) => {
-          if (!native.clipboard(checked)) { this.notify(tr('无法更改剪贴板权限。'), true) }
-          this.refresh()
-        } })
-      Text(tr('允许共享文本剪贴板')).fontSize(15).fontColor(BODY).layoutWeight(1)
-        .onClick(() => { this.clipToggle() })
-    }.width('100%')
-    PanelNote({ text: this.method === Method.Lan ? tr('局域网直连传输的文本未加密。收到对方文本自动覆盖本机剪贴板，每条最多 8 KiB。') :
-      tr('主控须开启交换。收到对方文本自动覆盖本机剪贴板，每条最多 8 KiB。') })
-    if (this.state.clipboardPregranted === 1) {
-      ClipSyncControls({ mode: this.syncMode, info: this.syncInfo, encrypted: this.method !== Method.Lan,
-        host: true, preparing: true,
-        onToggle: () => { this.toggleSync() } })
-    }
-    DeskButton({ label: this.state.grant === 2 ? tr('开启无人值守 · 允许键鼠') : tr('开启无人值守 · 只读'), variant: ButtonVariant.Primary, buttonSize: ButtonSize.L, span: '100%', ready: this.state.grant !== 1 && this.syncMode !== SyncMode.Requesting,
-      onPress: () => { this.activate() } })
+    DeskButton({ label: this.state.grant === 2 ? tr('开启无人值守 · 远程控制') : tr('开启无人值守 · 只读'),
+      variant: ButtonVariant.Primary, buttonSize: ButtonSize.L, span: '100%',
+      ready: this.state.grant !== 1 && !this.clipboardBusy(), onPress: () => { this.activate() } })
   }
 
   @Builder
@@ -730,6 +787,11 @@ export struct HostPanel {
     }
     if (this.method !== Method.Lan) { DetailRow({ label: tr('本机设备 ID'), value: this.deviceId }) }
     if (this.method !== Method.Relay) { DetailRow({ label: tr('本机地址'), value: this.address() }) }
+    if (this.method === Method.Pinned) {
+      Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
+      DeskButton({ label: tr('复制本机公钥'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
+        onPress: () => { this.copy(this.publicKey) } })
+    }
     DetailRow({ label: tr('允许的主控 ID'), value: this.targetId })
     this.AccessCodeCard()
     DetailRow({ label: this.state.leaseSeconds === -1 ? tr('授权期限') : tr('授权剩余'),
@@ -751,8 +813,8 @@ export struct HostPanel {
       this.ClipboardAccess()
     } else if (this.state.clipboardPregranted === 1) {
       if (this.syncMode === SyncMode.Armed) {
-        DeskButton({ label: tr('取消首次连接自动同步'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
-          onPress: () => { this.sync.stop() } })
+        DeskButton({ label: tr('停止自动同步'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
+          onPress: () => { this.setRemember(false); this.sync.stop() } })
       }
       DeskButton({ label: tr('收回剪贴板权限'), variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
         onPress: () => { this.clipToggle() } })
@@ -763,9 +825,7 @@ export struct HostPanel {
   @Builder
   LeasePanel() {
     Column({ space: 14 }) {
-      if (this.state.phase === Phase.Setup) {
-        this.LeaseCode()
-      } else if (this.state.phase === Phase.Arming) {
+      if (this.state.phase === Phase.Setup || this.state.phase === Phase.Arming) {
         PanelHeading({ text: tr('等待系统采屏授权') })
         PanelNote({ text: tr('请在系统弹窗确认共享主屏。编码器首帧不会被发送。取消将使访问码失效。') })
         LoadingProgress().width(32).height(32).color(TEAL)
@@ -882,7 +942,7 @@ export struct HostPanel {
         onPress: () => { this.clipToggle() } })
     }.width('100%')
     if (this.state.clipboard === 1) {
-      ClipSyncControls({ mode: this.syncMode, info: this.syncInfo, encrypted: this.state.encrypted === 1, host: true,
+      ClipSyncControls({ repeat: this.rememberSync, mode: this.syncMode, info: this.syncInfo, encrypted: this.state.encrypted === 1, host: true,
         onToggle: () => { this.toggleSync() } })
       PanelNote({ text: tr('收到对方文本将覆盖本机剪贴板，每条最多 8 KiB。点「粘贴」手动发送。') })
       Row({ space: 8 }) {
@@ -1014,8 +1074,8 @@ export struct HostPanel {
         this.state.phase === Phase.Arming || this.state.phase === Phase.Ready)) {
         Row({ space: 8 }) {
           Column() {
-            StepFlow({ labels: [tr('配置'), tr('记下访问码'), tr('采屏授权'), tr('权限与开启')],
-              current: this.state.phase === Phase.Idle ? 0 : this.state.phase - Phase.Setup + 1 })
+            StepFlow({ labels: [tr('配置'), tr('屏幕权限'), tr('权限与开启')],
+              current: this.state.phase === Phase.Idle ? 0 : (this.state.phase === Phase.Ready ? 2 : 1) })
           }.layoutWeight(1)
           Button({ type: ButtonType.Normal }) {
             Image($r('app.media.ic_info')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), BODY))

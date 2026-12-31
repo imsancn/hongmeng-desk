@@ -19,7 +19,7 @@ $env:JAVA_HOME = 'E:\app\Android\Android Studio\jbr'
 - 使用 Cargo 离线编译 Rust 静态库（`--no-default-features --features host,controller`）。
 - 使用 API 23 Clang 编译 `entry.cpp`、`host/host_napi.cpp`、`controller/controller_napi.cpp` 并链接单个 `libentry.so` 与统一的 `libvpx.a`（含 VP8 编码与解码）。
 - 在隔离目录 `.build\stage\app-<随机标识>` 中准备新的 Hvigor 工程并执行 ArkTS 编译与 SDK 打包，产物写入 `.build\artifacts\HMDesk-<版本号>-api23-x86_64-unsigned.hap`。
-- 调用 `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和两项声明权限 `ohos.permission.INTERNET` 和 `ohos.permission.READ_PASTEBOARD`，并确认编译产物含主控、被控、地址簿、值守和「关于」组件。
+- 调用 `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和三项声明权限 `ohos.permission.INTERNET`、`ohos.permission.READ_PASTEBOARD` 和 `ohos.permission.CUSTOM_SCREEN_RECORDING`，并确认编译产物含主控、被控、地址簿、值守和「关于」组件。
 - 构建脚本在编译 ArkTS 前按北京时间生成 `yyyy-MM-dd` 格式的构建日期。Hvigor 将其写入 `BuildProfile.BUILD_DATE`，交付清单记录同一值 `buildDate`。直接用 Hvigor 构建时也按北京时间生成。打包和签名都会核对日期，重新签名或安装不会改变应用显示的日期。
 - 将版本、产物摘要与全部构建输入文件的 SHA-256 写入 `.build\app.json`（`format: 2`）。若构建期间源文件发生变化，脚本会列出文件并中止。此脚本不会运行测试、签名、安装或提交。
 
@@ -38,7 +38,7 @@ $profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
 - 复用 `host-signing\` 证书可使已安装 `org.hmdesk.host` 1.0.0/1.0.1 的测试机直接覆盖升级，保留设备身份文件 `host-v1.identity` 与 Preferences `host-addresses-v1`。双机联调时，请分别使用各自目标机的授权 profile 生成对应调试包。
 - profile 从签名时起有效 7 天。SDK 示例密钥口令是公开信息，只能用于本地调试。调试 HAP 内含设备绑定信息，不要上传到公开仓库。上架或向其他设备分发须另走正式签名流程。
 - 避免把密钥、签名材料、设备配置或签名日志提交到 Git。
-- 调试包使用 normal APL。按 [OpenHarmony 调试 ACL 流程](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/security/AccessToken/declare-permissions-in-acl.md)，仅为 `READ_PASTEBOARD` 配置申请资格。实际读取仍须系统用户授权。商用签名需另行申请受限权限。可设置 `HMDESK_TOOL_HOME` 为工具目录后运行 `node --test tests/clipboard/sync.test.cjs`。API 23 的本机 Hvigor 校验器拒绝 `pc` 作为 `deviceTypes`，因此沿用原型的 `default` 和 `2in1`。实际能否在设备类型为 `pc` 的 KaihongOS 物理机安装须独立确认。
+- 调试包使用 normal APL。按 [OpenHarmony 调试 ACL 流程](https://raw.githubusercontent.com/openharmony/docs/master/zh-cn/application-dev/security/AccessToken/declare-permissions-in-acl.md)，为 `READ_PASTEBOARD` 和 `CUSTOM_SCREEN_RECORDING` 配置申请资格。后者需系统支持并由用户在设置中手动允许。实际读取仍须系统用户授权。商用签名需另行申请受限权限。可设置 `HMDESK_TOOL_HOME` 为工具目录后运行 `node --test tests/clipboard/sync.test.cjs`。API 23 的本机 Hvigor 校验器拒绝 `pc` 作为 `deviceTypes`，因此沿用原型的 `default` 和 `2in1`。实际能否在设备类型为 `pc` 的 KaihongOS 物理机安装须独立确认。
 
 ## 工具链布局
 

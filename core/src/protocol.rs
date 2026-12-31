@@ -722,5 +722,6 @@ pub fn serve(host: &Host, stream: TcpStream, peer: String) -> Result<(), Failure
         handshake(host, &mut ch).map_err(|_| Failure::Handshake)?;
     }
     authenticate(host, &mut ch)?;
+    ch.skip_oversized_frames();
     session(host, ch)
 }

@@ -87,8 +87,9 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate, [strin
             $meta.app.minAPIVersion -ne 23 -or $meta.app.targetAPIVersion -ne 23 -or
             $module.name -cne 'entry' -or $module.type -cne 'entry' -or $module.mainElement -cne 'EntryAbility' -or
             @($module.abilities).Count -ne 1 -or $module.abilities[0].name -cne 'EntryAbility' -or
-            @($module.requestPermissions).Count -ne 2 -or $module.extensionAbilities -or
+            @($module.requestPermissions).Count -ne 3 -or $module.extensionAbilities -or
             @($module.requestPermissions.name) -cnotcontains 'ohos.permission.INTERNET' -or
+            @($module.requestPermissions.name) -cnotcontains 'ohos.permission.CUSTOM_SCREEN_RECORDING' -or
             @($module.requestPermissions.name) -cnotcontains 'ohos.permission.READ_PASTEBOARD' -or
             $libs.Count -ne 1 -or $libs[0].FullName -cne 'libs/x86_64/libentry.so') {
             throw "Unexpected package identity, entry, architecture or permissions: $Path"
@@ -99,11 +100,11 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate, [strin
         $reader = [IO.BinaryReader]::new($abc.Open())
         try { $text = [Text.Encoding]::ASCII.GetString($reader.ReadBytes([int]$abc.Length)) }
         finally { $reader.Dispose() }
-        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','SettingsPanel','AboutPanel','ClipboardSync','requestPermissionsFromUser') {
+        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','SettingsPanel','AboutPanel','ClipboardSync','requestPermissionsFromUser','openPermissionOnSetting') {
             if (!$text.Contains($component)) { throw "Missing ArkTS component $component" }
         }
         if ($BuildDate -and !$text.Contains($BuildDate)) { throw "Missing build date $BuildDate in ArkTS bytecode." }
         if ($BuildCommit -and !$text.Contains($BuildCommit)) { throw "Missing build commit $BuildCommit in ArkTS bytecode." }
-        Write-Host 'OK  OHDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET + user-granted READ_PASTEBOARD'
+        Write-Host 'OK  OHDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET + READ_PASTEBOARD + manual CUSTOM_SCREEN_RECORDING'
     } finally { $zip.Dispose() }
 }

@@ -3,7 +3,8 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
 import { BODY, INK, MUTED, PAPER, WASH, LINE, TEAL, iconTint } from './Colors'
 import { Font, Radius, Space } from './Theme'
-import { ChoiceBar } from './UiParts'
+import { CLIP, SCREEN, hasGrant, managePermission, savedTarget, saveTarget, screenRestricted } from './HostPermissions'
+import { ChoiceBar, DeskButton, ButtonSize, ButtonVariant } from './UiParts'
 import { AboutPanel } from './AboutPanel'
 import { tr } from './Language'
 
@@ -96,9 +97,53 @@ export struct SettingsPanel {
   @State private tabLabels: string[] = []
   @State private saving: boolean = false
   @State private message: string = ''
+  @StorageProp('permissionRefresh') @Watch('refreshPermissions') private refreshId: number = 0
+  @State private unavailable: boolean = false
+  @State private screenGranted: boolean = false
+  @State private clipGranted: boolean = false
+  @State private savedId: string = ''
+  @State private managing: boolean = false
+  @State private accessNote: string = ''
+
+  private refreshPermissions(): void {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.screenGranted = hasGrant(ctx, SCREEN)
+    this.unavailable = !this.screenGranted && screenRestricted()
+    this.clipGranted = hasGrant(ctx, CLIP)
+    this.savedId = savedTarget(ctx)
+  }
+
+  private async manage(screen: boolean): Promise<void> {
+    if (this.managing) { return }
+    this.accessNote = ''
+    this.managing = true
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      if (hasGrant(ctx, screen ? SCREEN : CLIP)) {
+        this.accessNote = tr('如需撤销，请在系统设置的应用权限管理中关闭对应权限。')
+        return
+      }
+      if (!await managePermission(ctx, screen)) {
+        this.accessNote = screen ? tr('此系统未提供免确认入口，仍可在共享时确认录屏。') :
+          tr('请在系统设置中管理剪贴板权限。')
+      }
+    } catch {
+      this.accessNote = tr('请稍后重试。')
+    } finally {
+      this.refreshPermissions()
+      this.managing = false
+    }
+  }
+
+  private forget(): void {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+    this.accessNote = saveTarget(ctx, '') ? tr('已清除同步偏好，系统权限保持不变。') : tr('无法保存设置，请重试。')
+    this.refreshPermissions()
+  }
 
   aboutToAppear(): void {
     this.updateTabLabels()
+    this.refreshPermissions()
   }
 
   private updateTabLabels(): void {
@@ -149,7 +194,7 @@ export struct SettingsPanel {
           .fontColor(this.tab === index ? TEAL : BODY)
           .padding({ left: 2, right: 2, bottom: 8 })
           .border({ width: { bottom: 2 }, color: this.tab === index ? TEAL : Color.Transparent })
-          .onClick(() => { this.tab = index })
+          .onClick(() => { this.tab = index; if (index === 1) { this.refreshPermissions() } })
           .accessibilityText(label + (this.tab === index ? tr('，已选中', this.language) : ''))
       }, (label: string, index: number) => index.toString() + ':' + label)
     }.width('100%').padding({ left: 2, right: 2 })
@@ -183,10 +228,36 @@ export struct SettingsPanel {
   SecurityTab() {
     Column({ space: Space.M }) {
       SettingCard({
-        icon: $r('app.media.ic_shield_lock'),
-        title: tr('最小权限', this.language),
-        detail: tr('仅声明联网与按需剪贴板授权；采屏与键鼠注入由系统弹窗逐次确认。', this.language)
-      }) { this.EnabledBadge() }
+        icon: $r('app.media.ic_nav_share'),
+        title: tr('屏幕录制免重复确认'),
+        detail: this.screenGranted ? tr('系统已允许。共享仍需在本机主动开启。') :
+          (this.unavailable ? tr('此系统未提供免确认入口，仍可在共享时确认录屏。') :
+          tr('未开启。支持的设备可在系统设置中允许，否则每次共享时确认。'))
+      }) {
+        DeskButton({ label: this.unavailable ? tr('按次确认') : (this.screenGranted ? tr('撤销说明') : tr('系统设置')), variant: ButtonVariant.Secondary,
+          buttonSize: ButtonSize.S, ready: !this.managing && !this.unavailable, onPress: () => { this.manage(true) } })
+      }
+      SettingCard({
+        icon: $r('app.media.ic_clipboard'),
+        title: tr('读取剪贴板'),
+        detail: this.clipGranted ? tr('当前已允许。若选择了仅本次允许，权限失效后需要重新确认。') :
+          tr('未授权。拒绝授权后仍可手动发送。')
+      }) {
+        DeskButton({ label: this.clipGranted ? tr('撤销说明') : tr('获取剪贴板授权'), variant: ButtonVariant.Secondary,
+          buttonSize: ButtonSize.S, ready: !this.managing, onPress: () => { this.manage(false) } })
+      }
+      if (this.accessNote) { Text(this.accessNote).fontSize(Font.Body).fontColor(BODY).width('100%') }
+      SettingCard({
+        icon: $r('app.media.ic_unattended'),
+        title: tr('自动同步偏好'),
+        detail: this.savedId ? tr('已记住主控 ID ') + this.savedId + tr('。每轮值守仍需本机开启。') :
+          tr('在加密值守确认页勾选记住主控，可在重连时恢复同步。')
+      }) {
+        if (this.savedId) {
+          DeskButton({ label: tr('清除偏好'), variant: ButtonVariant.Secondary,
+            buttonSize: ButtonSize.S, onPress: () => { this.forget() } })
+        }
+      }
       SettingCard({
         icon: $r('app.media.ic_diagnostics'),
         title: tr('端到端加密', this.language),
@@ -200,7 +271,7 @@ export struct SettingsPanel {
       SettingCard({
         icon: $r('app.media.ic_clipboard'),
         title: tr('剪贴板边界', this.language),
-        detail: tr('双向纯文本上限 8 KiB；自动同步须被控端逐次授权，局域网直连未加密。', this.language)
+        detail: tr('每条纯文本最多 8 KiB。局域网直连未加密，断开后不恢复自动发送。', this.language)
       }) { this.OnDemandBadge() }
     }.width('100%')
   }
