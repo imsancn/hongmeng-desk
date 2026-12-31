@@ -51,6 +51,34 @@ export struct DeskButton {
 }
 
 @Component
+export struct ConfirmButton {
+  @Prop label: string = ''
+  onConfirm: () => void = () => {}
+  @State private armed: boolean = false
+  private timeout: number = -1
+
+  aboutToDisappear(): void {
+    clearTimeout(this.timeout)
+  }
+
+  private press(): void {
+    if (this.armed) {
+      clearTimeout(this.timeout)
+      this.armed = false
+      this.onConfirm()
+      return
+    }
+    this.armed = true
+    this.timeout = setTimeout(() => { this.armed = false }, 2000)
+  }
+
+  build() {
+    DeskButton({ label: this.armed ? '确认' + this.label : this.label, variant: ButtonVariant.Danger,
+      buttonSize: ButtonSize.S, onPress: () => { this.press() } })
+  }
+}
+
+@Component
 export struct DeskCheck {
   @Prop checked: boolean = false
   @Prop label: string = ''

@@ -6,9 +6,9 @@ import { AddressBook, Contact, LinkMode as Method, METHODS, OpenRequest, ServerP
 import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
 import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
-import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_DANGER, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_CODE, BANNER_START } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 @Component
@@ -820,16 +820,15 @@ export struct HostPanel {
           .fontSize(14).fontWeight(FontWeight.Medium).fontColor(TEAL)
         Text(timeLeft(this.state.leaseSeconds !== 0 ? this.state.leaseSeconds : this.state.remaining)).fontSize(13).fontColor(BODY)
       }.alignItems(HorizontalAlign.End)
-      Button() {
-        Row({ space: 6 }) {
-          Image($r('app.media.ic_disconnect')).width(15).height(15).colorFilter(iconTint(this.getUIContext(), ON_DANGER))
-          Text(this.state.unattended === 1 ? (this.state.leaseSeconds !== 0 ? '结束值守' : '取消准备') :
-            (this.state.phase >= Phase.Capturing ? '停止共享' : '结束邀请'))
-            .fontSize(15).fontWeight(FontWeight.Medium).fontColor(ON_DANGER)
-        }.alignItems(VerticalAlign.Center)
-      }.height(38).padding({ left: 14, right: 14 }).backgroundColor(RED)
-        .onClick(() => { this.stop(this.state.unattended === 1 ?
-          '已在本机结束无人值守，访问码已失效。' : '本次连接已停止，连接码已失效。') })
+      if (this.state.unattended === 1 && this.state.leaseSeconds !== 0) {
+        ConfirmButton({ label: '结束值守', onConfirm: () => { this.stop('已在本机结束无人值守，访问码已失效。') } })
+      } else if (this.state.unattended === 0 && this.state.phase >= Phase.Capturing) {
+        ConfirmButton({ label: '停止共享', onConfirm: () => { this.stop('本次连接已停止，连接码已失效。') } })
+      } else {
+        DeskButton({ label: this.state.unattended === 1 ? '取消准备' : '结束邀请',
+          variant: ButtonVariant.Danger, buttonSize: ButtonSize.S,
+          onPress: () => { this.stop(this.state.unattended === 1 ? '已取消准备，访问码已失效。' : '已结束邀请，连接码已失效。') } })
+      }
     }.width('100%').padding({ left: 12, right: 12, top: 12, bottom: 12 })
       .backgroundColor(PAPER).border({ width: { bottom: 1 }, color: LINE })
   }

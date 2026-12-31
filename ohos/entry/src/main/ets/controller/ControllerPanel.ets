@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { window } from '@kit.ArkUI'
+import { ZoomMode, ContentRect, computeContentRect } from './Viewport'
 import { common } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { image } from '@kit.ImageKit'
@@ -6,9 +8,9 @@ import { controller as native, CtrlStatus } from 'libentry.so'
 import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
-import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, ON_DANGER, BANNER_START, iconTint, CONTENT_WIDTH } from '../shared/Colors'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, BANNER_START, GOOD, FAIR, POOR, iconTint, CONTENT_WIDTH } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
+import { ConfirmButton, ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 enum SessionTool { None, Clipboard, Keyboard, Details }
@@ -16,31 +18,6 @@ enum SessionTool { None, Clipboard, Keyboard, Details }
 interface RemotePoint {
   x: number
   y: number
-}
-
-interface ContentRect {
-  x: number
-  y: number
-  w: number
-  h: number
-  scale: number
-}
-
-// Shared aspect-ratio-preserving fit rect (excludes letterbox/pillarbox black bars).
-// Matches native surface_renderer.h::computeContentRect for identical display & pointer mapping.
-function computeContentRect(viewportW: number, viewportH: number, streamW: number, streamH: number): ContentRect | undefined {
-  if (streamW <= 0 || streamH <= 0 || viewportW <= 0 || viewportH <= 0) {
-    return undefined
-  }
-  const scale = Math.min(viewportW / streamW, viewportH / streamH)
-  if (!(scale > 0)) {
-    return undefined
-  }
-  const w = streamW * scale
-  const h = streamH * scale
-  const x = (viewportW - w) / 2
-  const y = (viewportH - h) / 2
-  return { x: x, y: y, w: w, h: h, scale: scale }
 }
 
 class SurfaceBridgeController extends XComponentController {
@@ -114,6 +91,23 @@ export struct ControllerPanel {
   @State private frameMap: image.PixelMap | undefined = undefined
   @State private renderPath: number = 0
   @State private surfaceFailed: boolean = false
+  @State private zoom: ZoomMode = ZoomMode.Fit
+  @State private barVisible: boolean = true
+  @State private fullScreen: boolean = false
+  @State private qualityTip: boolean = false
+  private barTimer: number = -1
+  private barHovered: boolean = false
+  private windowRef?: window.Window
+  private changingWindow: boolean = false
+  private escapeHeld: boolean = false
+  private panX: number = 0
+  private panY: number = 0
+  private dragX: number = 0
+  private dragY: number = 0
+  private panning: boolean = false
+  @State private barHeight: number = 46
+  @State private surfaceDrawX: number = 0
+  @State private surfaceDrawY: number = 0
   @State private surfaceDrawW: number = 0
   @State private surfaceDrawH: number = 0
   private readonly useFrameSnapshot: boolean = true
@@ -167,6 +161,7 @@ export struct ControllerPanel {
 
   aboutToDisappear(): void {
     this.generation++
+    this.resetView()
     clearInterval(this.timer)
     this.password = ''
     this.detachSurface(true)
@@ -210,12 +205,33 @@ export struct ControllerPanel {
     return this.rawState.streamH > 0 ? this.rawState.streamH : this.rawState.height
   }
 
+  private contentRect(): ContentRect | undefined {
+    return computeContentRect(this.viewportW, this.viewportH, this.activeStreamW(), this.activeStreamH(),
+      this.zoom, this.getUIContext().px2vp(1), this.panX, this.panY)
+  }
+
+  private applyZoom(next: ZoomMode): void {
+    this.zoom = next
+    this.panning = false
+    this.panX = 0
+    this.panY = 0
+    this.updateSurfaceLayout()
+    this.focusViewport()
+    this.showBar()
+  }
+
   private updateSurfaceLayout(): void {
-    const rect = computeContentRect(this.viewportW, this.viewportH, this.activeStreamW(), this.activeStreamH())
+    const rect = this.contentRect()
     if (rect !== undefined) {
+      this.surfaceDrawX = rect.x
+      this.surfaceDrawY = rect.y
+      this.panX = rect.x - (this.viewportW - rect.w) / 2
+      this.panY = rect.y - (this.viewportH - rect.h) / 2
       this.surfaceDrawW = rect.w
       this.surfaceDrawH = rect.h
     } else {
+      this.surfaceDrawX = 0
+      this.surfaceDrawY = 0
       this.surfaceDrawW = 0
       this.surfaceDrawH = 0
     }
@@ -480,6 +496,7 @@ export struct ControllerPanel {
 
   private stopSession(message: string, failed: boolean = false): void {
     this.generation++
+    this.resetView()
     clearInterval(this.timer)
     this.timer = -1
     this.pressedButtons = 0
@@ -530,6 +547,7 @@ export struct ControllerPanel {
     const now = Date.now()
     if (next.phase === CtrlPhase.Streaming) {
       if (prev.phase !== CtrlPhase.Streaming) {
+        this.showBar()
         this.peerLabel = native.text(CtrlField.PeerLabel)
         this.notify('')
       }
@@ -681,16 +699,72 @@ export struct ControllerPanel {
     }
   }
 
+  private showBar(): void {
+    this.barVisible = true
+    clearTimeout(this.barTimer)
+    if (!this.barHovered && this.tool === SessionTool.None) {
+      this.barTimer = setTimeout(() => {
+        this.barVisible = false
+        this.qualityTip = false
+      }, 3000)
+    }
+  }
+
+  private async toggleFullScreen(): Promise<void> {
+    if (this.changingWindow) { return }
+    this.changingWindow = true
+    const epoch = this.generation
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      const win = this.windowRef ?? await window.getLastWindow(ctx)
+      if (epoch !== this.generation) { return }
+      const next = !this.fullScreen
+      await win.setWindowLayoutFullScreen(next)
+      if (epoch !== this.generation) {
+        if (next) { await win.setWindowLayoutFullScreen(false) }
+        return
+      }
+      this.windowRef = next ? win : undefined
+      this.fullScreen = next
+      this.tool = SessionTool.None
+      this.barHovered = false
+      this.qualityTip = false
+      clearTimeout(this.barTimer)
+      if (next) { this.barVisible = false } else { this.showBar() }
+      this.focusViewport()
+    } catch {
+      this.notify('无法切换全屏，请检查窗口状态。', true)
+    } finally { this.changingWindow = false }
+  }
+
+  private resetView(): void {
+    clearTimeout(this.barTimer)
+    this.barHovered = false
+    this.qualityTip = false
+    this.barVisible = true
+    this.zoom = ZoomMode.Fit
+    this.panX = 0
+    this.panY = 0
+    this.panning = false
+    this.escapeHeld = false
+    if (this.windowRef) {
+      this.windowRef.setWindowLayoutFullScreen(false).catch(() => {})
+      this.windowRef = undefined
+    }
+    this.fullScreen = false
+  }
+
   private focusViewport(): void {
     this.textFocused = false
     try {
-      this.getUIContext().getFocusController().requestFocus('ctrl-viewport')
+      this.getUIContext().getFocusController().requestFocus(this.shouldUseSurface() ? 'ctrl-surface' : 'ctrl-viewport')
     } catch {
       // Ignore during teardown.
     }
   }
 
   private releaseButtons(): void {
+    this.panning = false
     if (this.pressedButtons === 0) { return }
     const mask = this.pressedButtons
     this.pressedButtons = 0
@@ -755,7 +829,7 @@ export struct ControllerPanel {
   private mapCoord(localX: number, localY: number): RemotePoint | undefined {
     const rw = this.activeStreamW()
     const rh = this.activeStreamH()
-    const rect = computeContentRect(this.viewportW, this.viewportH, rw, rh)
+    const rect = this.contentRect()
     if (rect === undefined) {
       return undefined
     }
@@ -770,6 +844,26 @@ export struct ControllerPanel {
   }
 
   private handleMouse(ev: MouseEvent): void {
+    if (ev.y <= 8 && !this.pressedButtons && !this.panning) {
+      this.showBar()
+      if (ev.action === MouseAction.Move || ev.action === MouseAction.Hover) { return }
+    }
+    if (this.zoom === ZoomMode.Original && ev.button === MouseButton.Middle) {
+      if (ev.action === MouseAction.Press) {
+        this.panning = true
+        this.dragX = ev.x
+        this.dragY = ev.y
+      } else if (ev.action === MouseAction.Release) { this.panning = false }
+      if (ev.action !== MouseAction.Move) { return }
+    }
+    if (this.panning && ev.action === MouseAction.Move) {
+      this.panX += ev.x - this.dragX
+      this.panY += ev.y - this.dragY
+      this.dragX = ev.x
+      this.dragY = ev.y
+      this.updateSurfaceLayout()
+      return
+    }
     if (!this.canControl()) { return }
     const bit = mouseButtonBit(ev.button)
     const pt = this.mapCoord(ev.x, ev.y)
@@ -808,6 +902,18 @@ export struct ControllerPanel {
     if (dx !== 0 || dy !== 0) {
       native.sendMouse(3, 0, dx, dy, 0)
     }
+  }
+
+  private handleFullScreenKey(ev: KeyEvent): boolean {
+    if (ev.keyCode === 2070 && (this.fullScreen || this.escapeHeld)) {
+      ev.stopPropagation()
+      if (ev.type === KeyType.Down && !this.escapeHeld) {
+        this.escapeHeld = true
+        this.toggleFullScreen()
+      } else if (ev.type === KeyType.Up) { this.escapeHeld = false }
+      return true
+    }
+    return false
   }
 
   private handleVideoKey(ev: KeyEvent): void {
@@ -1024,6 +1130,7 @@ export struct ControllerPanel {
 
   private toggleTool(next: SessionTool): void {
     this.tool = this.tool === next ? SessionTool.None : next
+    this.showBar()
     this.notify('')
     if (this.tool === SessionTool.Details) {
       this.state = this.rawState
@@ -1040,12 +1147,12 @@ export struct ControllerPanel {
         TextAction({ label: this.readOnly ? '解除只读' : '仅观看', icon: $r('app.media.ic_eye_readonly'),
           color: this.readOnly ? TEAL : BODY, selected: this.readOnly, onPress: () => { this.toggleReadOnly() } })
       }
-      if (this.state.encrypted === 1) {
-        TextAction({ label: '剪贴板', icon: $r('app.media.ic_clipboard'), color: this.clipEnabled ? TEAL : BODY,
-          selected: this.tool === SessionTool.Clipboard, onPress: () => { this.toggleTool(SessionTool.Clipboard) } })
-      }
+      TextAction({ label: '剪贴板', icon: $r('app.media.ic_clipboard'), color: this.clipEnabled ? TEAL : BODY,
+        selected: this.tool === SessionTool.Clipboard, onPress: () => { this.toggleTool(SessionTool.Clipboard) } })
       TextAction({ label: '快捷输入', icon: $r('app.media.ic_keyboard_control'), color: BODY,
         selected: this.tool === SessionTool.Keyboard, onPress: () => { this.toggleTool(SessionTool.Keyboard) } })
+      TextAction({ label: this.fullScreen ? '退出全屏' : '全屏', color: BODY,
+        onPress: () => { this.toggleFullScreen() } })
       TextAction({ label: '详情', icon: $r('app.media.ic_diagnostics'), color: BODY,
         selected: this.tool === SessionTool.Details, onPress: () => { this.toggleTool(SessionTool.Details) } })
     }
@@ -1067,21 +1174,24 @@ export struct ControllerPanel {
         } else {
           Blank()
         }
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 5 }) {
-            Image($r('app.media.ic_disconnect')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), ON_DANGER))
-            Text('断开').fontSize(14).fontColor(ON_DANGER)
-          }
-        }.hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(34).padding({ left: 12, right: 12 }).backgroundColor(RED).borderRadius(8)
-          .accessibilityText('断开连接').onClick(() => { this.stopSession('已断开连接。') })
+        Circle().width(10).height(10)
+          .fill(this.state.rttMs < 0 ? MUTED : (this.state.rttMs < 80 ? GOOD : (this.state.rttMs < 200 ? FAIR : POOR)))
+          .accessibilityText('连接质量')
+          .onHover((hover: boolean) => { this.qualityTip = hover })
+          .bindPopup(this.qualityTip, { message: (this.state.rttMs < 0 ? '等待探测' : this.state.rttMs + ' ms') +
+            ' · ' + this.submitFps + ' FPS · ' + this.rate + ' Mbps', placement: Placement.Bottom })
+        ConfirmButton({ label: '断开', onConfirm: () => { this.stopSession('已断开连接。') } })
       }.width('100%')
-      if (!!this.layout.compact) {
+      if (this.layout.compact) {
         Scroll() {
           this.SessionActions()
         }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
       }
     }.width('100%').padding({ left: 12, right: 12, top: 6, bottom: 6 }).backgroundColor(PAPER)
+      .onHover((hover: boolean) => {
+        this.barHovered = hover
+        this.showBar()
+      })
   }
 
   @Builder
@@ -1130,9 +1240,10 @@ export struct ControllerPanel {
 
   @Builder
   QuickDrawer() {
-    Row({ space: 8 }) {
+    Column({ space: 8 }) {
       TextInput({ text: this.quickText, placeholder: '快捷输入文本（适用于中文/IME 直发）' })
-        .layoutWeight(1).height(34).fontSize(13).backgroundColor(WASH).borderRadius(8)
+        .fontColor(INK).placeholderColor(MUTED)
+        .width('100%').height(40).fontSize(14).backgroundColor(WASH).borderRadius(8)
         .onFocus(() => { this.textFocused = true })
         .onBlur(() => { this.textFocused = false })
         .onChange((v: string) => { this.quickText = v })
@@ -1151,10 +1262,14 @@ export struct ControllerPanel {
         Text('连接详情').fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
         TextAction({ label: '刷新画面', icon: $r('app.media.ic_refresh'), onPress: () => { native.refresh() } })
       }.width('100%')
+      ChoiceBar({ labels: ['适应窗口', '原始 1:1', '填充'], selected: this.zoom,
+        onSelect: (index: number) => { this.applyZoom(index) } })
+      if (this.zoom === ZoomMode.Original) {
+        PanelNote({ text: '按住鼠标中键拖动画面。' })
+      }
       DetailRow({ label: '传输路径', value: this.state.relay === 1 ? '自建中继 (hbbs + hbbr)' : METHODS[this.method], compact: true })
       DetailRow({ label: '安全状态', value: this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion : '未加密明文', compact: true })
       DetailRow({ label: '远端分辨率', value: this.state.width + ' × ' + this.state.height, compact: true })
-        .fontColor(INK).placeholderColor(MUTED)
       DetailRow({ label: '当前解码器', value: codecLabel(this.state.codec, this.state.decoder), compact: true })
       DetailRow({ label: '渲染路径', value: this.state.renderPath === 1 ?
         (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') :
@@ -1171,27 +1286,17 @@ export struct ControllerPanel {
 
   @Builder
   StreamingView() {
-    Column() {
-      this.StreamBar()
-      if (this.tip) { Notice({ text: this.tip, error: this.error }) }
-      if (this.tool !== SessionTool.None) {
-        Scroll() {
-          Column() {
-            if (this.tool === SessionTool.Clipboard) { this.ClipDrawer() }
-            else if (this.tool === SessionTool.Keyboard) { this.QuickDrawer() }
-            else if (this.tool === SessionTool.Details) { this.DiagDrawer() }
-          }.width('100%')
-        }.width('100%').constraintSize({ maxHeight: '44%' }).scrollBar(BarState.Auto)
-      }
-      Column() {
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Stack({ alignContent: Alignment.TopStart }) {
         if (this.shouldUseSurface()) {
           XComponent({
             type: XComponentType.SURFACE,
             controller: this.surfaceController
           })
-            .id('ctrl-viewport')
+            .id('ctrl-surface')
             .width(this.surfaceDrawW > 0 ? this.surfaceDrawW : '100%')
             .height(this.surfaceDrawH > 0 ? this.surfaceDrawH : '100%')
+            .position({ x: this.surfaceDrawX, y: this.surfaceDrawY })
             .focusable(true)
             .focusOnTouch(true)
             .onLoad(() => { this.handleSurfaceLoad() })
@@ -1206,10 +1311,11 @@ export struct ControllerPanel {
         } else if (this.frameMap !== undefined) {
           Image(this.frameMap)
             .id('ctrl-viewport')
-            .width('100%')
-            .height('100%')
-            .objectFit(ImageFit.Contain)
+            .width(this.surfaceDrawW > 0 ? this.surfaceDrawW : '100%')
+            .height(this.surfaceDrawH > 0 ? this.surfaceDrawH : '100%')
+            .objectFit(ImageFit.Fill)
             .draggable(false)
+            .position({ x: this.surfaceDrawX, y: this.surfaceDrawY })
             .focusable(true)
             .focusOnTouch(true)
             .onAreaChange((_old: Area, area: Area) => {
@@ -1226,9 +1332,7 @@ export struct ControllerPanel {
         }
       }
       .width('100%')
-      .layoutWeight(1)
-      .justifyContent(FlexAlign.Center)
-      .alignItems(HorizontalAlign.Center)
+      .height('100%').clip(true)
       .backgroundColor(CANVAS)
       .onAreaChange((_old: Area, area: Area) => {
         this.viewportW = Number(area.width)
@@ -1236,8 +1340,36 @@ export struct ControllerPanel {
         this.updateSurfaceLayout()
       })
       .onMouse((ev: MouseEvent) => { this.handleMouse(ev) })
+      .onHover((hover: boolean) => { if (!hover) { this.panning = false } })
       .onAxisEvent((ev: AxisEvent) => { this.handleAxis(ev) })
+      if (this.barVisible) {
+        Column() {
+          this.StreamBar()
+          if (this.tip) { Notice({ text: this.tip, error: this.error }) }
+        }.width('100%').align(Alignment.Top)
+          .onAreaChange((_old: Area, area: Area) => { this.barHeight = Number(area.height) })
+      } else if (this.tip) {
+        Notice({ text: this.tip, error: this.error })
+      }
+      if (this.tool !== SessionTool.None) {
+        Column() {
+          Row() {
+            Blank()
+            TextAction({ label: '收起', onPress: () => { this.toggleTool(this.tool) } })
+          }.width('100%').padding({ right: 12 })
+          Scroll() {
+            Column() {
+              if (this.tool === SessionTool.Clipboard) { this.ClipDrawer() }
+              else if (this.tool === SessionTool.Keyboard) { this.QuickDrawer() }
+              else if (this.tool === SessionTool.Details) { this.DiagDrawer() }
+            }.width('100%')
+          }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
+        }.width(360).constraintSize({ maxWidth: '100%' }).height('calc(100% - ' + this.barHeight + 'vp)')
+          .backgroundColor(PAPER).margin({ top: this.barHeight })
+          .border({ width: { left: 1 }, color: LINE })
+      }
     }.width('100%').layoutWeight(1)
+      .onKeyEventDispatch((ev: KeyEvent) => this.handleFullScreenKey(ev))
   }
 
   build() {
