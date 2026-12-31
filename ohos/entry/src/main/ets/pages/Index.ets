@@ -5,7 +5,8 @@ import { ControllerPanel } from '../controller/ControllerPanel'
 import { AddressBookPanel } from '../shared/AddressBookPanel'
 import { AboutButton } from '../shared/AboutButton'
 import { OpenRequest, DeskPage } from '../shared/DeskStore'
-import { BODY, INK, LINE, PAPER, SOFT, TEAL, WASH, iconTint } from '../shared/Colors'
+import { TEAL, SOFT, INK, BODY, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
+import { Font, Radius, Space } from '../shared/Theme'
 import { ChoiceBar, TextAction } from '../shared/UiParts'
 
 @Entry
@@ -64,14 +65,14 @@ struct Index {
     Button({ type: ButtonType.Normal }) {
       Row({ space: this.compact ? 6 : 12 }) {
         if (!this.narrow) {
-          Image(icon).width(20).height(20).colorFilter(iconTint(this.section() === target ? TEAL : BODY))
+          Image(icon).width(20).height(20).colorFilter(iconTint(this.getUIContext(), this.section() === target ? TEAL : BODY))
         }
         Text(label).fontSize(this.compact ? 14 : 16)
           .fontWeight(this.section() === target ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.section() === target ? TEAL : BODY)
       }.width('100%').justifyContent(this.compact ? FlexAlign.Center : FlexAlign.Start)
         .padding({ left: this.compact ? 0 : 16 })
-    }.height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(10)
+    }.height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(Radius.M)
       .backgroundColor(this.section() === target ? SOFT : Color.Transparent)
       .accessibilityText(label + (this.section() === target ? '，已选中' : ''))
       .onClick(() => { this.open(target) })
@@ -119,7 +120,7 @@ struct Index {
   ShareButton() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: 7 }) {
-        Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(TEAL))
+        Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), TEAL))
         Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
       }
     }.height(this.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
@@ -131,17 +132,17 @@ struct Index {
   @Builder
   RefreshAddress() {
     Button({ type: ButtonType.Normal }) {
-      Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(BODY))
+      Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), BODY))
     }.width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
       .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
   }
 
   @Builder
   LocalDevice() {
-    Row({ space: 12 }) {
+    Row({ space: Space.M }) {
       if (this.tiny) {
         Row({ space: 6 }) {
-          Text('本机 IP').fontSize(14).fontColor(BODY)
+          Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
           Text(this.localIp || '暂无地址').fontWeight(FontWeight.Bold).fontColor(INK)
             .maxLines(1).minFontSize(13).maxFontSize(17).layoutWeight(1)
           this.RefreshAddress()
@@ -149,7 +150,7 @@ struct Index {
       } else {
         Column({ space: this.short ? 0 : 4 }) {
           Row({ space: 5 }) {
-            Text('本机 IP').fontSize(14).fontColor(BODY)
+            Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
             this.RefreshAddress()
           }
           Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
@@ -164,7 +165,7 @@ struct Index {
       }
     }.width('100%').padding({ left: this.short || this.narrow ? 16 : 30, right: this.short || this.narrow ? 14 : 26,
       top: this.tiny ? 5 : (this.short ? 8 : 16), bottom: this.tiny ? 5 : (this.short ? 8 : 16) })
-      .borderRadius(this.short ? 12 : 18).linearGradient({ angle: 110, colors: [['#EFFAF7', 0], ['#D8F4EC', 1]] })
+      .borderRadius(this.short ? 12 : 18).linearGradient({ angle: 110, colors: [[BANNER_START, 0], [BANNER_END, 1]] })
   }
 
   @Builder

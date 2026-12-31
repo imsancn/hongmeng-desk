@@ -2,7 +2,8 @@
 import { bundleManager } from '@kit.AbilityKit'
 import { pasteboard } from '@kit.BasicServicesKit'
 import { BUILD_DATE } from 'BuildProfile'
-import { BODY, INK, LINE, MUTED, PAPER, TEAL, iconTint } from './Colors'
+import { TEAL, INK, BODY, MUTED, PAPER, LINE, BANNER_START, BANNER_END, DIALOG_MASK, iconTint } from './Colors'
+import { Font, Radius, Space } from './Theme'
 import { ChoiceBar, DetailRow, TextAction } from './UiParts'
 
 function selfInfo(): bundleManager.BundleInfo | undefined {
@@ -46,23 +47,23 @@ struct AboutDialog {
 
   @Builder
   Header() {
-    Row({ space: 12 }) {
+    Row({ space: Space.M }) {
       Image($r('app.media.app_icon')).width(44).height(44).accessibilityLevel('no')
-      Column({ space: 4 }) {
+      Column({ space: Space.XS }) {
         Text('关于 HMDesk').fontWeight(FontWeight.Bold).fontSize(20).fontColor(INK)
-        Text(this.versionLabel()).fontSize(14).fontColor(BODY)
+        Text(this.versionLabel()).fontSize(Font.Body).fontColor(BODY)
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) {
-        Image($r('app.media.ic_close')).width(20).height(20).colorFilter(iconTint(BODY))
+        Image($r('app.media.ic_close')).width(20).height(20).colorFilter(iconTint(this.getUIContext(), BODY))
       }.width(34).height(34).borderRadius(9).backgroundColor(Color.Transparent)
         .accessibilityText('关闭').onClick(() => { this.controller?.close() })
     }.width('100%').padding({ left: 20, right: 12, top: 16, bottom: 16 })
-      .linearGradient({ angle: 110, colors: [['#EFFAF7', 0], ['#D8F4EC', 1]] })
+      .linearGradient({ angle: 110, colors: [[BANNER_START, 0], [BANNER_END, 1]] })
   }
 
   @Builder
   Description() {
-    Column({ space: 8 }) {
+    Column({ space: Space.S }) {
       Text($r('app.string.app_description')).width('100%').fontSize(15).lineHeight(23).fontColor(BODY)
       Divider().color(LINE).margin({ top: 3, bottom: 3 })
       DetailRow({ label: '构建日期', value: BUILD_DATE })
@@ -82,17 +83,17 @@ struct AboutDialog {
   @Builder
   GuideItem(icon: Resource, title: string, detail: string) {
     Row({ space: 10 }) {
-      Image(icon).width(19).height(19).colorFilter(iconTint(TEAL)).accessibilityLevel('no')
+      Image(icon).width(19).height(19).colorFilter(iconTint(this.getUIContext(), TEAL)).accessibilityLevel('no')
       Column({ space: 3 }) {
         Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK)
-        Text(detail).fontSize(14).lineHeight(21).fontColor(BODY)
+        Text(detail).fontSize(Font.Body).lineHeight(21).fontColor(BODY)
       }.layoutWeight(1).alignItems(HorizontalAlign.Start)
     }.width('100%').alignItems(VerticalAlign.Top)
   }
 
   @Builder
   Guide() {
-    Column({ space: 12 }) {
+    Column({ space: Space.M }) {
       this.GuideItem($r('app.media.ic_nav_control'), '控制远端',
         '填入对方的设备 ID 或 IP 地址和连接码，点击「开始远控」。')
       this.GuideItem($r('app.media.ic_nav_share'), '共享本机',
@@ -136,19 +137,19 @@ export struct AboutButton {
     alignment: DialogAlignment.Center,
     customStyle: true,
     autoCancel: true,
-    maskColor: '#50152E35'
+    maskColor: DIALOG_MASK
   })
 
   build() {
     Button({ type: ButtonType.Normal }) {
       Row({ space: this.compact ? 5 : 10 }) {
-        Image($r('app.media.ic_info')).width(18).height(18).colorFilter(iconTint(BODY))
+        Image($r('app.media.ic_info')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), BODY))
         if (!this.compact) {
           Text('关于').fontSize(15).fontColor(BODY)
           Blank()
         }
         if (this.info || this.compact) {
-          Text(this.info ? 'v' + this.info.versionName : '关于').fontSize(13).fontColor(MUTED)
+          Text(this.info ? 'v' + this.info.versionName : '关于').fontSize(Font.Caption).fontColor(MUTED)
             .maxLines(1).minFontSize(11).maxFontSize(13)
         }
       }.width('100%').justifyContent(FlexAlign.Center)

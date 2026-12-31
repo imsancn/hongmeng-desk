@@ -1,8 +1,112 @@
 {
   "color": [
     {
+      "name": "primary",
+      "value": "#00796D"
+    },
+    {
+      "name": "primary_soft",
+      "value": "#DBF4EE"
+    },
+    {
+      "name": "warning",
+      "value": "#8E4213"
+    },
+    {
+      "name": "warning_soft",
+      "value": "#FFF3DF"
+    },
+    {
+      "name": "danger",
+      "value": "#B52F40"
+    },
+    {
+      "name": "danger_soft",
+      "value": "#FFF0F1"
+    },
+    {
+      "name": "text_primary",
+      "value": "#152E35"
+    },
+    {
+      "name": "text_secondary",
+      "value": "#364F58"
+    },
+    {
+      "name": "text_tertiary",
+      "value": "#60747D"
+    },
+    {
+      "name": "surface",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "surface_alt",
+      "value": "#F5F8F9"
+    },
+    {
+      "name": "border",
+      "value": "#DFE7EA"
+    },
+    {
+      "name": "canvas_dark",
+      "value": "#0F1E2B"
+    },
+    {
+      "name": "code_card_bg",
+      "value": "#152E35"
+    },
+    {
+      "name": "code_card_text",
+      "value": "#79E6C7"
+    },
+    {
+      "name": "code_caption",
+      "value": "#B7D3E1"
+    },
+    {
+      "name": "code_action",
+      "value": "#285068"
+    },
+    {
+      "name": "on_primary",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "on_danger",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "on_code",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "banner_start",
+      "value": "#EFFAF7"
+    },
+    {
+      "name": "banner_end",
+      "value": "#D8F4EC"
+    },
+    {
+      "name": "dialog_mask",
+      "value": "#50152E35"
+    },
+    {
       "name": "launch_bg",
       "value": "#FFFFFF"
+    },
+    {
+      "name": "quality_good",
+      "value": "#20AE83"
+    },
+    {
+      "name": "quality_fair",
+      "value": "#D29222"
+    },
+    {
+      "name": "quality_poor",
+      "value": "#D8495E"
     }
   ]
 }

@@ -6,7 +6,7 @@ import { AddressBook, Contact, LinkMode as Method, METHODS, OpenRequest, ServerP
 import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
 import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
-import { INK, BODY, MUTED, PAPER, WASH, TEAL, SOFT, RED, LINE, iconTint } from '../shared/Colors'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_DANGER, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
 import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
@@ -513,15 +513,15 @@ export struct HostPanel {
         .onClick(() => { this.copy(this.publicKey) })
     }
     Column({ space: 8 }) {
-      Text('本次访问码 · 6 位').fontSize(14).fontColor('#B7D3E1')
+      Text('本次访问码 · 6 位数字').fontSize(14).fontColor(CODE_CAPTION)
       Row({ space: 10 }) {
         Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
-          .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor('#79E6C7').layoutWeight(1)
-        Button('复制访问码').fontSize(13).height(34).backgroundColor('#285068').fontColor(PAPER)
+          .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor(CODE_TEXT).layoutWeight(1)
+        Button('复制访问码').fontSize(13).height(34).backgroundColor(CODE_ACTION).fontColor(ON_CODE)
           .onClick(() => { this.copy(this.password) })
       }.width('100%')
-      Text('输入时无需空格。仅在此页显示，进入下一步后无法找回。').fontSize(13).fontColor(PAPER).lineHeight(20)
-    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor(INK)
+      Text('输入时无需空格。仅在此页显示，进入下一步后无法找回。').fontSize(13).fontColor(ON_CODE).lineHeight(20)
+    }.width('100%').alignItems(HorizontalAlign.Start).padding(18).borderRadius(14).backgroundColor(CODE_BG)
     DetailRow({ label: '允许的主控 ID', value: this.targetId })
     DetailRow({ label: '有效时长', value: DURATION_NAMES[this.durationIndex] })
     PanelNote({ text: this.method === Method.Lan ?
@@ -567,7 +567,7 @@ export struct HostPanel {
     }
     Button(this.state.grant === 2 ? '开启无人值守 · 允许键鼠' : '开启无人值守 · 只读', { type: ButtonType.Normal })
       .enabled(this.state.grant !== 1).width('100%').height(48).fontSize(16).borderRadius(10)
-      .backgroundColor(this.state.grant === 2 ? '#984513' : TEAL).onClick(() => { this.activate() })
+      .backgroundColor(this.state.grant === 2 ? WARNING : TEAL).onClick(() => { this.activate() })
   }
 
   @Builder
@@ -600,12 +600,12 @@ export struct HostPanel {
       (this.state.control === 1 ? '正在生效' : '已预授权') : '只读' })
     if (this.state.pregranted === 1) {
       Button('收回键鼠权限', { type: ButtonType.Normal })
-        .width('100%').height(44).borderRadius(10).fontSize(15).fontColor('#8E4213').backgroundColor('#FFF1DF')
+        .width('100%').height(44).borderRadius(10).fontSize(15).fontColor(WARNING).backgroundColor(WARNING_SOFT)
         .onClick(() => { native.revoke(); this.refresh() })
     }
     if (this.state.lastIssue !== 0 && this.state.phase !== Phase.Sharing) {
-      Text(lastIssue(this.state.lastIssue)).fontColor('#81430E').fontSize(14).lineHeight(21)
-        .padding(12).width('100%').borderRadius(10).backgroundColor('#FFF3DF')
+      Text(lastIssue(this.state.lastIssue)).fontColor(WARNING).fontSize(14).lineHeight(21)
+        .padding(12).width('100%').borderRadius(10).backgroundColor(WARNING_SOFT)
     }
     if (this.state.inputLimit !== 0) {
       PanelNote({ text: this.state.inputLimit === 1 ? '服务器要求只读。' : '主控已选择只读。' })
@@ -660,7 +660,7 @@ export struct HostPanel {
             Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
             TextAction({ label: '复制本机公钥', onPress: () => { this.copy(this.publicKey) } })
           }
-          Divider().color('#C9E7E1').margin({ top: 6, bottom: 6 })
+          Divider().color(LINE).margin({ top: 6, bottom: 6 })
           Row({ space: 8 }) {
             Text('一次性连接码').fontSize(14).fontColor(BODY)
             Blank()
@@ -670,7 +670,7 @@ export struct HostPanel {
           }.width('100%')
           Text(this.password).fontSize(this.wide ? 34 : 25).fontWeight(FontWeight.Bold)
             .fontColor(TEAL).fontFamily('monospace').letterSpacing(2).wordBreak(WordBreak.BREAK_ALL)
-        }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(14).backgroundColor('#EDF9F6')
+        }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(14).backgroundColor(BANNER_START)
         PanelNote({ text: '仅发给你信任的人。等待连接时，请保持本窗口在前台。' })
         if (this.state.phase === Phase.Waiting) {
           MainAction({ label: '复制连接信息和连接码', ready: this.password.length > 0,
@@ -683,7 +683,7 @@ export struct HostPanel {
         Text('本次先允许观看，键鼠权限默认关闭。').fontSize(15).fontColor(TEAL).fontWeight(FontWeight.Medium)
         Row({ space: 10 }) {
           Button('拒绝', { type: ButtonType.Normal }).layoutWeight(1).height(46).borderRadius(10)
-            .backgroundColor('#FCE9EC').fontColor(RED).onClick(() => { this.stop('已拒绝连接，连接码已失效。') })
+            .backgroundColor(DANGER_SOFT).fontColor(RED).onClick(() => { this.stop('已拒绝连接，连接码已失效。') })
           Button('同意并申请采屏', { type: ButtonType.Normal }).layoutWeight(2).height(46).borderRadius(10)
             .backgroundColor(TEAL).onClick(() => { this.approve() })
         }.width('100%')
@@ -702,7 +702,7 @@ export struct HostPanel {
         } else {
           Button(this.state.grant === 0 ? '申请允许对方操作键鼠' : (this.state.grant === 1 ? '取消输入申请' : '收回键鼠权限'),
             { type: ButtonType.Normal }).width('100%').height(44).borderRadius(10).fontSize(15)
-            .enabled(this.state.sent > 0).fontColor(PAPER).backgroundColor(this.state.grant === 0 ? TEAL : '#A04D16')
+            .enabled(this.state.sent > 0).fontColor(this.state.grant === 0 ? ON_PRIMARY : ON_CODE).backgroundColor(this.state.grant === 0 ? TEAL : WARNING)
             .onClick(() => { this.control() })
         }
         this.ClipboardAccess()
@@ -810,7 +810,7 @@ export struct HostPanel {
       }
       Blank()
       if (this.method === Method.Lan) {
-        Text('未加密').fontSize(13).fontColor('#8E4213')
+        Text('未加密').fontSize(13).fontColor(WARNING)
       } else if (this.state.encrypted === 1) {
         Text('已加密').fontSize(13).fontColor(TEAL)
       }
@@ -821,10 +821,10 @@ export struct HostPanel {
       }.alignItems(HorizontalAlign.End)
       Button() {
         Row({ space: 6 }) {
-          Image($r('app.media.ic_disconnect')).width(15).height(15).colorFilter(iconTint(PAPER))
+          Image($r('app.media.ic_disconnect')).width(15).height(15).colorFilter(iconTint(this.getUIContext(), ON_DANGER))
           Text(this.state.unattended === 1 ? (this.state.leaseSeconds !== 0 ? '结束值守' : '取消准备') :
             (this.state.phase >= Phase.Capturing ? '停止共享' : '结束邀请'))
-            .fontSize(15).fontColor(PAPER)
+            .fontSize(15).fontWeight(FontWeight.Medium).fontColor(ON_DANGER)
         }.alignItems(VerticalAlign.Center)
       }.height(38).padding({ left: 14, right: 14 }).backgroundColor(RED)
         .onClick(() => { this.stop(this.state.unattended === 1 ?

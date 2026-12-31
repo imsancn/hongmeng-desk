@@ -6,7 +6,7 @@ import { controller as native, CtrlStatus } from 'libentry.so'
 import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
-import { INK, BODY, MUTED, PAPER, WASH, TEAL, SOFT, RED, LINE, CONTENT_WIDTH, iconTint } from '../shared/Colors'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, ON_DANGER, BANNER_START, iconTint, CONTENT_WIDTH } from '../shared/Colors'
 import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
@@ -862,7 +862,7 @@ export struct ControllerPanel {
         }
       }.width('100%')
       PanelNote({ text: '把主控 ID 告诉机主。对方开启值守后，使用本轮访问码连接。' })
-    }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor('#EDF9F6').borderRadius(14)
+    }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor(BANNER_START).borderRadius(14)
   }
 
   @Builder
@@ -957,7 +957,7 @@ export struct ControllerPanel {
       ForEach(this.bookmarks.slice(0, 6), (item: PeerBookmark) => {
         Button({ type: ButtonType.Normal }) {
           Row({ space: 12 }) {
-            Image($r('app.media.ic_nav_control')).width(22).height(22).colorFilter(iconTint(BODY))
+            Image($r('app.media.ic_nav_control')).width(22).height(22).colorFilter(iconTint(this.getUIContext(), BODY))
             Column({ space: 4 }) {
               Text(item.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -1008,18 +1008,18 @@ export struct ControllerPanel {
         Row({ space: 5 }) {
           Image(this.state.encrypted === 1 ? $r('app.media.ic_shield_lock') : $r('app.media.ic_warning'))
             .width(14).height(14)
-            .colorFilter(iconTint(this.state.encrypted === 1 ? TEAL : '#81430E'))
+            .colorFilter(iconTint(this.getUIContext(), this.state.encrypted === 1 ? TEAL : WARNING))
           Text(this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion :
             (this.method === CtrlMethod.Lan ? '未加密直连' : '等待加密握手'))
-            .fontSize(13).fontColor(this.state.encrypted === 1 ? TEAL : '#81430E')
+            .fontSize(13).fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         }.padding({ left: 10, right: 10, top: 4, bottom: 4 }).borderRadius(8)
-          .backgroundColor(this.state.encrypted === 1 ? SOFT : '#FFF3DF')
+          .backgroundColor(this.state.encrypted === 1 ? SOFT : WARNING_SOFT)
           .alignItems(VerticalAlign.Center)
         Text(this.state.relay === 1 ? '自建中继' : '直连').fontSize(13).fontColor(MUTED)
       }
       Button('取消连接', { type: ButtonType.Normal })
         .height(42).padding({ left: 24, right: 24 }).borderRadius(10)
-        .backgroundColor('#FCE9EC').fontColor(RED)
+        .backgroundColor(DANGER_SOFT).fontColor(RED)
         .onClick(() => { this.stopSession('已取消连接。') })
     }.width('100%').padding(this.tiny ? 8 : 24).alignItems(HorizontalAlign.Center)
   }
@@ -1058,9 +1058,9 @@ export struct ControllerPanel {
     Column({ space: 4 }) {
       Row({ space: 8 }) {
         Image(this.state.encrypted === 1 ? $r('app.media.ic_shield_lock') : $r('app.media.ic_warning'))
-          .width(17).height(17).colorFilter(iconTint(this.state.encrypted === 1 ? TEAL : '#995211'))
+          .width(17).height(17).colorFilter(iconTint(this.getUIContext(), this.state.encrypted === 1 ? TEAL : WARNING))
         Text(this.state.encrypted === 1 ? '已加密' : '未加密').fontSize(13)
-          .fontColor(this.state.encrypted === 1 ? TEAL : '#995211')
+          .fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         Text(this.controlBadge()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(BODY)
         if (this.wide) {
           Text(this.peerLabel || this.target).fontSize(14).fontColor(MUTED)
@@ -1071,8 +1071,8 @@ export struct ControllerPanel {
         }
         Button({ type: ButtonType.Normal }) {
           Row({ space: 5 }) {
-            Image($r('app.media.ic_disconnect')).width(16).height(16).colorFilter(iconTint(PAPER))
-            Text('断开').fontSize(14).fontColor(PAPER)
+            Image($r('app.media.ic_disconnect')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), ON_DANGER))
+            Text('断开').fontSize(14).fontColor(ON_DANGER)
           }
         }.height(34).padding({ left: 12, right: 12 }).backgroundColor(RED).borderRadius(8)
           .accessibilityText('断开连接').onClick(() => { this.stopSession('已断开连接。') })
@@ -1224,14 +1224,14 @@ export struct ControllerPanel {
             .onBlur(() => { this.releaseButtons() })
             .onKeyEvent((ev: KeyEvent) => { this.handleVideoKey(ev) })
         } else {
-          Text('等待远端首帧画面…').fontSize(16).fontColor('#9DB6C5')
+          Text('等待远端首帧画面…').fontSize(16).fontColor(CODE_CAPTION)
         }
       }
       .width('100%')
       .layoutWeight(1)
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
-      .backgroundColor('#0F1E2B')
+      .backgroundColor(CANVAS)
       .onAreaChange((_old: Area, area: Area) => {
         this.viewportW = Number(area.width)
         this.viewportH = Number(area.height)

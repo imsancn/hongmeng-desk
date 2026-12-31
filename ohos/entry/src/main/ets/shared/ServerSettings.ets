@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { controller } from 'libentry.so'
 import { AddressBook, ServerProfile } from './DeskStore'
-import { BODY, MUTED, PAPER, SOFT, TEAL, WASH, iconTint } from './Colors'
+import { TEAL, SOFT, BODY, MUTED, PAPER, WASH, iconTint } from './Colors'
 import { DeskField, Notice, TextAction } from './UiParts'
 
 @Component
@@ -58,7 +58,7 @@ export struct ServerSettings {
   build() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
-        Image($r('app.media.ic_server_relay')).width(18).height(18).colorFilter(iconTint(MUTED))
+        Image($r('app.media.ic_server_relay')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), MUTED))
         Text(this.caption()).fontSize(14).fontColor(BODY).maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
         TextAction({ label: this.adding ? '取消' : (this.expanded ? '收起' : '配置服务器'), onPress: () => {

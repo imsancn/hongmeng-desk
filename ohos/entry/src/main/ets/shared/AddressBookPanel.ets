@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { common } from '@kit.AbilityKit'
 import { AddressBook, Contact, METHODS, OpenRequest, PeerBookmark, DeskPage, ServerProfile } from './DeskStore'
-import { BODY, CONTENT_WIDTH, INK, LINE, MUTED, PAPER, RED, SOFT, TEAL, WASH, iconTint } from './Colors'
+import { TEAL, SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, ON_PRIMARY, iconTint, CONTENT_WIDTH } from './Colors'
 import { ServerSettings } from './ServerSettings'
 import { ChoiceBar, DeskField, Notice, PanelNote, TextAction } from './UiParts'
 
@@ -105,7 +105,7 @@ export struct AddressBookPanel {
   @Builder
   Empty(icon: Resource, title: string, detail: string) {
     Column({ space: 10 }) {
-      Image(icon).width(40).height(40).colorFilter(iconTint(MUTED)).margin({ bottom: 4 })
+      Image(icon).width(40).height(40).colorFilter(iconTint(this.getUIContext(), MUTED)).margin({ bottom: 4 })
       Text(title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(INK)
       Text(detail).fontSize(14).lineHeight(22).textAlign(TextAlign.Center).fontColor(MUTED)
     }.width('100%').padding({ left: 8, right: 8, top: 34, bottom: 8 })
@@ -115,7 +115,7 @@ export struct AddressBookPanel {
   ItemTitle(name: string, detail: string, icon: Resource) {
     Row({ space: 12 }) {
       Column() {
-        Image(icon).width(22).height(22).colorFilter(iconTint(TEAL))
+        Image(icon).width(22).height(22).colorFilter(iconTint(this.getUIContext(), TEAL))
       }.width(42).height(42).justifyContent(FlexAlign.Center).borderRadius(12).backgroundColor(SOFT)
       Column({ space: 5 }) {
         Text(name).fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK).wordBreak(WordBreak.BREAK_ALL)
@@ -161,7 +161,7 @@ export struct AddressBookPanel {
           PanelNote({ text: '相同的主控 ID 会更新备注。接入前仍需核对身份。' })
         }.layoutWeight(1)
         Button('保存', { type: ButtonType.Normal }).fontSize(14).height(40).width(84)
-          .backgroundColor(TEAL).fontColor(PAPER).borderRadius(9)
+          .backgroundColor(TEAL).fontColor(ON_PRIMARY).borderRadius(9)
           .onClick(() => { this.saveContact() })
       }.width('100%')
     }.width('100%').backgroundColor(WASH).padding(14).borderRadius(12)
