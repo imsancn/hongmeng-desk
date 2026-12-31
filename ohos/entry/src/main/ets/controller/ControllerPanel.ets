@@ -6,8 +6,8 @@ import { controller as native, CtrlStatus } from 'libentry.so'
 import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
-import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, ON_DANGER, BANNER_START, iconTint, CONTENT_WIDTH } from '../shared/Colors'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, ON_DANGER, BANNER_START, iconTint, CONTENT_WIDTH } from '../shared/Colors'
+import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 enum SessionTool { None, Clipboard, Keyboard, Details }
@@ -919,16 +919,16 @@ export struct ControllerPanel {
         DeskField({ value: this.bookmarkName, hint: '设备名称', limit: 24,
           onEdit: (v: string) => { this.bookmarkName = v }, onDone: () => { this.saveBookmark() } })
       }.layoutWeight(1)
-      Button('保存', { type: ButtonType.Normal }).fontSize(14).fontColor(TEAL).backgroundColor(SOFT)
-        .height(44).borderRadius(9).enabled(!this.saving).onClick(() => { this.saveBookmark() })
+      DeskButton({ label: '保存', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M, ready: !this.saving,
+        onPress: () => { this.saveBookmark() } })
     }.width('100%')
   }
 
   @Builder
   Actions() {
     Row({ space: 6 }) {
-      Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.startReadOnly).selectedColor(TEAL).width(18).height(18)
-        .accessibilityText('仅观看').onChange((value: boolean) => { this.startReadOnly = value })
+      DeskCheck({ checked: this.startReadOnly, label: '仅观看',
+        onToggle: (value: boolean) => { this.startReadOnly = value } })
       Text('仅观看').fontSize(14).fontColor(BODY).onClick(() => { this.startReadOnly = !this.startReadOnly })
       if (this.target.trim() || this.showSave) {
         TextAction({ label: this.showSave ? '取消收藏' : '收藏设备', icon: $r('app.media.ic_device_bookmark'),
@@ -963,10 +963,12 @@ export struct ControllerPanel {
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               Text(METHODS[item.method] + '  ·  ' + (item.peerId || item.address)).fontSize(13).fontColor(MUTED)
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-            }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+            }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).layoutWeight(1).alignItems(HorizontalAlign.Start)
             Text('填入').fontSize(14).fontColor(TEAL)
           }.width('100%').padding({ left: 14, right: 14 })
-        }.width('100%').height(64).borderRadius(10).backgroundColor(WASH)
+        }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).width('100%').height(64).borderRadius(10).backgroundColor(WASH)
           .onClick(() => { this.useBookmark(item) })
       }, (item: PeerBookmark) => item.name + item.method + item.address + item.peerId + item.publicKey)
     }.width('100%').alignItems(HorizontalAlign.Start)
@@ -1017,10 +1019,8 @@ export struct ControllerPanel {
           .alignItems(VerticalAlign.Center)
         Text(this.state.relay === 1 ? '自建中继' : '直连').fontSize(13).fontColor(MUTED)
       }
-      Button('取消连接', { type: ButtonType.Normal })
-        .height(42).padding({ left: 24, right: 24 }).borderRadius(10)
-        .backgroundColor(DANGER_SOFT).fontColor(RED)
-        .onClick(() => { this.stopSession('已取消连接。') })
+      DeskButton({ label: '取消连接', variant: ButtonVariant.Ghost, buttonSize: ButtonSize.M,
+        onPress: () => { this.stopSession('已取消连接。') } })
     }.width('100%').padding(this.tiny ? 8 : 24).alignItems(HorizontalAlign.Center)
   }
 
@@ -1074,7 +1074,8 @@ export struct ControllerPanel {
             Image($r('app.media.ic_disconnect')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), ON_DANGER))
             Text('断开').fontSize(14).fontColor(ON_DANGER)
           }
-        }.height(34).padding({ left: 12, right: 12 }).backgroundColor(RED).borderRadius(8)
+        }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(34).padding({ left: 12, right: 12 }).backgroundColor(RED).borderRadius(8)
           .accessibilityText('断开连接').onClick(() => { this.stopSession('已断开连接。') })
       }.width('100%')
       if (!this.wide) {
@@ -1138,12 +1139,10 @@ export struct ControllerPanel {
         .onBlur(() => { this.textFocused = false })
         .onChange((v: string) => { this.quickText = v })
         .onSubmit(() => { this.sendQuickText() })
-      Button('发送文本').height(34).fontSize(12).backgroundColor(TEAL)
-        .enabled(this.canControl() && this.quickText.length > 0)
-        .onClick(() => { this.sendQuickText() })
-      Button('Ctrl+Alt+Del').height(34).fontSize(12).backgroundColor(WASH).fontColor(BODY)
-        .enabled(this.canControl())
-        .onClick(() => { this.sendCtrlAltDel() })
+      DeskButton({ label: '发送文本', variant: ButtonVariant.Primary, buttonSize: ButtonSize.S, ready: this.canControl() && this.quickText.length > 0,
+        onPress: () => { this.sendQuickText() } })
+      DeskButton({ label: 'Ctrl+Alt+Del', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.S, ready: this.canControl(),
+        onPress: () => { this.sendCtrlAltDel() } })
     }.width('100%').padding(12).backgroundColor(PAPER).borderRadius(12)
   }
 
@@ -1157,6 +1156,7 @@ export struct ControllerPanel {
       DetailRow({ label: '传输路径', value: this.state.relay === 1 ? '自建中继 (hbbs + hbbr)' : METHODS[this.method], compact: true })
       DetailRow({ label: '安全状态', value: this.state.encrypted === 1 ? '端到端加密 · KX v' + this.state.kxVersion : '未加密明文', compact: true })
       DetailRow({ label: '远端分辨率', value: this.state.width + ' × ' + this.state.height, compact: true })
+        .fontColor(INK).placeholderColor(MUTED)
       DetailRow({ label: '当前解码器', value: codecLabel(this.state.codec, this.state.decoder), compact: true })
       DetailRow({ label: '渲染路径', value: this.state.renderPath === 1 ?
         (this.state.lowLatency === 1 ? 'Surface 直渲染 · 低延迟' : 'Surface 直渲染') :

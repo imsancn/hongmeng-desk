@@ -6,8 +6,8 @@ import { AddressBook, Contact, LinkMode as Method, METHODS, OpenRequest, ServerP
 import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
 import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
-import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_DANGER, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
-import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction } from '../shared/UiParts'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_DANGER, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
+import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
 @Component
@@ -380,7 +380,8 @@ export struct HostPanel {
         Scroll() {
           Row({ space: 6 }) {
             ForEach(this.ips, (addr: string) => {
-              Button(addr).fontSize(13).height(32).backgroundColor(this.ip === addr ? SOFT : WASH)
+              Button(addr, { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).fontSize(13).height(32).backgroundColor(this.ip === addr ? SOFT : WASH)
                 .fontColor(TEAL).onClick(() => { this.ip = addr; this.confirmedLan = false })
             }, (addr: string) => addr)
           }
@@ -419,7 +420,8 @@ export struct HostPanel {
       Scroll() {
         Row({ space: 6 }) {
           ForEach(this.contacts, (person: Contact) => {
-            Button(person.alias + ' · ' + person.id).height(32).fontColor(TEAL).fontSize(13)
+            Button(person.alias + ' · ' + person.id, { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).height(32).fontColor(TEAL).fontSize(13)
               .backgroundColor(this.targetId === person.id ? SOFT : WASH)
               .onClick(() => { this.targetId = person.id })
           }, (person: Contact) => person.id)
@@ -509,15 +511,16 @@ export struct HostPanel {
     }
     if (this.method === Method.Pinned) {
       Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
-      Button('复制本机公钥').fontSize(14).backgroundColor(SOFT).fontColor(TEAL)
-        .onClick(() => { this.copy(this.publicKey) })
+      DeskButton({ label: '复制本机公钥', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M,
+        onPress: () => { this.copy(this.publicKey) } })
     }
     Column({ space: 8 }) {
       Text('本次访问码 · 6 位数字').fontSize(14).fontColor(CODE_CAPTION)
       Row({ space: 10 }) {
         Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
           .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor(CODE_TEXT).layoutWeight(1)
-        Button('复制访问码').fontSize(13).height(34).backgroundColor(CODE_ACTION).fontColor(ON_CODE)
+        Button('复制访问码', { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).fontSize(13).height(32).backgroundColor(CODE_ACTION).fontColor(ON_CODE)
           .onClick(() => { this.copy(this.password) })
       }.width('100%')
       Text('输入时无需空格。仅在此页显示，进入下一步后无法找回。').fontSize(13).fontColor(ON_CODE).lineHeight(20)
@@ -528,15 +531,14 @@ export struct HostPanel {
       '原版 RustDesk 直接连接上方本机地址，在密码框输入 6 位访问码即可（未加密，仅限可信局域网）。' :
       '主控连接本机时，在密码框输入上方访问码。请通过可信渠道传递，不要在被控电脑上保存。' })
     Row({ space: 8 }) {
-      Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.acknowledged).selectedColor(TEAL).width(20).height(20)
-        .onChange((value: boolean) => { this.acknowledged = value })
+      DeskCheck({ checked: this.acknowledged, label: '已核对主控 ID 并记下访问码',
+        onToggle: (value: boolean) => { this.acknowledged = value } })
       Text('我已核对主控 ID 并记下访问码，了解将共享整个主屏。')
         .fontSize(14).fontColor(BODY).lineHeight(21).layoutWeight(1)
         .onClick(() => { this.acknowledged = !this.acknowledged })
     }.width('100%')
-    Button('隐藏访问码并申请采屏', { type: ButtonType.Normal })
-      .backgroundColor(TEAL).width('100%').height(46).borderRadius(10).fontSize(16)
-      .enabled(this.acknowledged).onClick(() => { this.arm() })
+    DeskButton({ label: '隐藏访问码并申请采屏', variant: ButtonVariant.Primary, buttonSize: ButtonSize.L, span: '100%', ready: this.acknowledged,
+      onPress: () => { this.arm() } })
   }
 
   @Builder
@@ -599,9 +601,8 @@ export struct HostPanel {
     DetailRow({ label: '键鼠权限', value: this.state.pregranted === 1 ?
       (this.state.control === 1 ? '正在生效' : '已预授权') : '只读' })
     if (this.state.pregranted === 1) {
-      Button('收回键鼠权限', { type: ButtonType.Normal })
-        .width('100%').height(44).borderRadius(10).fontSize(15).fontColor(WARNING).backgroundColor(WARNING_SOFT)
-        .onClick(() => { native.revoke(); this.refresh() })
+      DeskButton({ label: '收回键鼠权限', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M, span: '100%',
+        onPress: () => { native.revoke(); this.refresh() } })
     }
     if (this.state.lastIssue !== 0 && this.state.phase !== Phase.Sharing) {
       Text(lastIssue(this.state.lastIssue)).fontColor(WARNING).fontSize(14).lineHeight(21)
@@ -668,7 +669,7 @@ export struct HostPanel {
               TextAction({ label: '更换', icon: $r('app.media.ic_refresh'), onPress: () => { this.replaceInvite() } })
             }
           }.width('100%')
-          Text(this.password).fontSize(this.wide ? 34 : 25).fontWeight(FontWeight.Bold)
+          Text(formatAccessCode(this.password)).fontSize(this.wide ? 34 : 25).fontWeight(FontWeight.Bold)
             .fontColor(TEAL).fontFamily('monospace').letterSpacing(2).wordBreak(WordBreak.BREAK_ALL)
         }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(14).backgroundColor(BANNER_START)
         PanelNote({ text: '仅发给你信任的人。等待连接时，请保持本窗口在前台。' })
@@ -682,10 +683,10 @@ export struct HostPanel {
         PanelNote({ text: '连接码已核对。请通过通话等方式核实对方身份。确认后将共享整个主屏，切换到其他应用时仍会继续。' })
         Text('本次先允许观看，键鼠权限默认关闭。').fontSize(15).fontColor(TEAL).fontWeight(FontWeight.Medium)
         Row({ space: 10 }) {
-          Button('拒绝', { type: ButtonType.Normal }).layoutWeight(1).height(46).borderRadius(10)
-            .backgroundColor(DANGER_SOFT).fontColor(RED).onClick(() => { this.stop('已拒绝连接，连接码已失效。') })
-          Button('同意并申请采屏', { type: ButtonType.Normal }).layoutWeight(2).height(46).borderRadius(10)
-            .backgroundColor(TEAL).onClick(() => { this.approve() })
+          DeskButton({ label: '拒绝', variant: ButtonVariant.Danger, buttonSize: ButtonSize.L,
+            onPress: () => { this.stop('已拒绝连接，连接码已失效。') } }).layoutWeight(1)
+          DeskButton({ label: '同意并申请采屏', variant: ButtonVariant.Primary, buttonSize: ButtonSize.L,
+            onPress: () => { this.approve() } }).layoutWeight(2)
         }.width('100%')
       } else if (this.state.phase === Phase.Capturing) {
         PanelHeading({ text: '等待系统确认和首帧' })

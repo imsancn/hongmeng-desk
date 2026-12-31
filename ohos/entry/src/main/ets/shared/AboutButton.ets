@@ -55,7 +55,8 @@ struct AboutDialog {
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Button({ type: ButtonType.Normal }) {
         Image($r('app.media.ic_close')).width(20).height(20).colorFilter(iconTint(this.getUIContext(), BODY))
-      }.width(34).height(34).borderRadius(9).backgroundColor(Color.Transparent)
+      }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).width(34).height(34).borderRadius(9).backgroundColor(Color.Transparent)
         .accessibilityText('关闭').onClick(() => { this.controller?.close() })
     }.width('100%').padding({ left: 20, right: 12, top: 16, bottom: 16 })
       .linearGradient({ angle: 110, colors: [[BANNER_START, 0], [BANNER_END, 1]] })
@@ -153,7 +154,8 @@ export struct AboutButton {
             .maxLines(1).minFontSize(11).maxFontSize(13)
         }
       }.width('100%').justifyContent(FlexAlign.Center)
-    }.height(this.compact ? 36 : 42).width(this.compact ? 78 : '100%').borderRadius(9)
+    }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.compact ? 36 : 42).width(this.compact ? 78 : '100%').borderRadius(9)
       .padding({ left: this.compact ? 4 : 16, right: this.compact ? 4 : 12 })
       .backgroundColor(Color.Transparent)
       .accessibilityText('关于 HMDesk' + (this.info ? '，版本 ' + this.info.versionName : ''))

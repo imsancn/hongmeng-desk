@@ -2,7 +2,7 @@
 import { controller } from 'libentry.so'
 import { AddressBook, ServerProfile } from './DeskStore'
 import { TEAL, SOFT, BODY, MUTED, PAPER, WASH, iconTint } from './Colors'
-import { DeskField, Notice, TextAction } from './UiParts'
+import { DeskField, Notice, TextAction, DeskButton, ButtonVariant, ButtonSize } from './UiParts'
 
 @Component
 export struct ServerSettings {
@@ -71,7 +71,8 @@ export struct ServerSettings {
           Scroll() {
             Row({ space: 8 }) {
               ForEach(this.profiles, (item: ServerProfile) => {
-                Button(item.name, { type: ButtonType.Normal }).height(34).borderRadius(8)
+                Button(item.name, { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(34).borderRadius(8)
                   .fontSize(14).fontColor(TEAL).backgroundColor(this.profile.name === item.name ? SOFT : PAPER)
                   .onClick(() => { this.select(item) })
               }, (item: ServerProfile) => item.name + item.hbbs + item.hbbr + item.key)
@@ -90,9 +91,8 @@ export struct ServerSettings {
               DeskField({ value: this.profile.name, hint: this.adding ? '服务器名称' : '配置名称（保存时填写）', limit: 24,
                 onEdit: (v: string) => { this.profile.name = v } })
             }.layoutWeight(1)
-            Button('保存配置', { type: ButtonType.Normal }).height(44).fontSize(14)
-              .borderRadius(9).fontColor(TEAL).backgroundColor(SOFT).enabled(!this.saving)
-              .onClick(() => { this.save() })
+            DeskButton({ label: '保存配置', variant: ButtonVariant.Secondary, buttonSize: ButtonSize.M, ready: !this.saving,
+              onPress: () => { this.save() } })
           }.width('100%')
         }
         if (this.error) { Notice({ text: this.error, error: true }) }

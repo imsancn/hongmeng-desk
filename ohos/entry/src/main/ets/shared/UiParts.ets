@@ -1,8 +1,67 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { pasteboard } from '@kit.BasicServicesKit'
 import { util } from '@kit.ArkTS'
-import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, ON_PRIMARY, iconTint } from './Colors'
+import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, DANGER_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, ON_PRIMARY, ON_DANGER, iconTint } from './Colors'
 import { Font, Radius, Space } from './Theme'
+
+export enum ButtonVariant { Primary, Secondary, Danger, Ghost }
+export enum ButtonSize { L = 46, M = 40, S = 32 }
+
+@Extend(Button)
+function deskInteraction() {
+  .hoverEffect(HoverEffect.Highlight)
+  .stateStyles({
+    normal: { .border({ width: 0 }) },
+    pressed: { .opacity(0.82) },
+    focused: { .border({ width: 2, color: BODY }) }
+  })
+}
+
+@Component
+export struct DeskButton {
+  @Prop label: string = ''
+  @Prop variant: ButtonVariant = ButtonVariant.Secondary
+  @Prop buttonSize: ButtonSize = ButtonSize.M
+  @Prop ready: boolean = true
+  @Prop span: Length | undefined = undefined
+  @Prop selected: boolean = false
+  onPress: () => void = () => {}
+
+  private buttonBackground(): ResourceColor {
+    if (this.variant === ButtonVariant.Primary) { return TEAL }
+    if (this.variant === ButtonVariant.Danger) { return RED }
+    if (this.variant === ButtonVariant.Ghost) { return Color.Transparent }
+    return this.selected ? SOFT : WASH
+  }
+
+  private buttonForeground(): Resource {
+    if (this.variant === ButtonVariant.Primary) { return ON_PRIMARY }
+    if (this.variant === ButtonVariant.Danger) { return ON_DANGER }
+    return this.variant === ButtonVariant.Ghost ? BODY : TEAL
+  }
+
+  build() {
+    Button(this.label, { type: ButtonType.Normal })
+      .height(this.buttonSize).width(this.span).padding({ left: Space.M, right: Space.M })
+      .fontSize(this.buttonSize === ButtonSize.L ? Font.BodyL : Font.Body)
+      .fontWeight(FontWeight.Medium).borderRadius(Radius.M)
+      .backgroundColor(this.buttonBackground()).fontColor(this.buttonForeground())
+      .enabled(this.ready).deskInteraction().onClick(() => { this.onPress() })
+  }
+}
+
+@Component
+export struct DeskCheck {
+  @Prop checked: boolean = false
+  @Prop label: string = ''
+  onToggle: (value: boolean) => void = (_value: boolean) => {}
+
+  build() {
+    Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.checked)
+      .selectedColor(TEAL).width(19).height(19).accessibilityText(this.label)
+      .onChange((value: boolean) => { this.onToggle(value) })
+  }
+}
 
 @Component
 export struct PasteTextButton {
@@ -82,7 +141,7 @@ export struct ChoiceBar {
   build() {
     Row({ space: Space.XS }) {
       ForEach(this.labels, (name: string, index: number) => {
-        Button(name, { type: ButtonType.Normal })
+        Button(name, { type: ButtonType.Normal }).deskInteraction()
           .layoutWeight(1).fontSize(Font.Body).padding({ left: 3, right: 3 }).height(36).borderRadius(Radius.S)
           .backgroundColor(this.selected === index ? PAPER : Color.Transparent)
           .fontColor(this.selected === index ? TEAL : BODY)
@@ -112,7 +171,8 @@ export struct DeskField {
         Text(this.label).fontSize(Font.Body).fontColor(BODY).fontWeight(FontWeight.Medium)
       }
       TextInput({ text: this.value, placeholder: this.hint })
-        .type(this.kind).enableAutoFill(false).maxLength(this.limit).height(this.dense ? 42 : 48).width('100%')
+        .type(this.kind).showPasswordIcon(this.kind === InputType.Password || this.kind === InputType.NUMBER_PASSWORD)
+        .enableAutoFill(false).maxLength(this.limit).height(this.dense ? 42 : 48).width('100%')
         .fontSize(this.dense ? 14 : 16).fontColor(INK).placeholderColor(MUTED).backgroundColor(PAPER)
         .border({ color: this.focused ? TEAL : LINE, width: 1, radius: 10 })
         .padding({ left: 14, right: 12 })
@@ -142,7 +202,7 @@ export struct TextAction {
         Text(this.label).fontSize(Font.Body).fontColor(this.color).fontWeight(FontWeight.Medium)
       }
     }.height(36).padding({ left: 6, right: 6 }).borderRadius(Radius.S)
-      .backgroundColor(this.selected ? SOFT : Color.Transparent).accessibilityText(this.label)
+      .backgroundColor(this.selected ? SOFT : Color.Transparent).accessibilityText(this.label).deskInteraction()
       .onClick(() => { this.onPress() })
   }
 }
@@ -155,9 +215,8 @@ export struct MainAction {
   onPress: () => void = () => {}
 
   build() {
-    Button(this.label, { type: ButtonType.Normal }).width('100%').height(this.dense ? 40 : 46)
-      .fontSize(Font.BodyL).fontWeight(FontWeight.Medium).fontColor(ON_PRIMARY).backgroundColor(TEAL)
-      .borderRadius(Radius.M).enabled(this.ready).onClick(() => { this.onPress() })
+    DeskButton({ label: this.label, variant: ButtonVariant.Primary, buttonSize: this.dense ? ButtonSize.M : ButtonSize.L,
+      span: '100%', ready: this.ready, onPress: () => { this.onPress() } })
   }
 }
 
@@ -180,9 +239,8 @@ export struct LanConfirmation {
 
   build() {
     Row({ space: Space.S }) {
-      Checkbox().shape(CheckBoxShape.ROUNDED_SQUARE).margin(2).select(this.accepted).selectedColor(TEAL).width(19).height(19)
-        .accessibilityText('确认仅在可信局域网内使用')
-        .onChange((checked: boolean) => { this.accepted = checked })
+      DeskCheck({ checked: this.accepted, label: '确认仅在可信局域网内使用',
+        onToggle: (checked: boolean) => { this.accepted = checked } })
       Text(this.dense ? '屏幕和键鼠未加密，我确认仅在可信局域网使用。' :
         '屏幕和键鼠数据未加密。我确认仅在可信局域网内使用。')
         .fontSize(this.dense ? 13 : 14).fontColor(WARNING).lineHeight(21).layoutWeight(1)

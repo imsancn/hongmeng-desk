@@ -72,7 +72,8 @@ struct Index {
           .fontColor(this.section() === target ? TEAL : BODY)
       }.width('100%').justifyContent(this.compact ? FlexAlign.Center : FlexAlign.Start)
         .padding({ left: this.compact ? 0 : 16 })
-    }.height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(Radius.M)
+    }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(Radius.M)
       .backgroundColor(this.section() === target ? SOFT : Color.Transparent)
       .accessibilityText(label + (this.section() === target ? '，已选中' : ''))
       .onClick(() => { this.open(target) })
@@ -123,7 +124,8 @@ struct Index {
         Image($r('app.media.ic_nav_share')).width(18).height(18).colorFilter(iconTint(this.getUIContext(), TEAL))
         Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
       }
-    }.height(this.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
+    }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
       .margin({ top: this.short || this.narrow ? 0 : 12 })
       .padding({ left: 14, right: 14 }).accessibilityText('共享本机')
       .onClick(() => { this.open(DeskPage.Share) })
@@ -133,7 +135,8 @@ struct Index {
   RefreshAddress() {
     Button({ type: ButtonType.Normal }) {
       Image($r('app.media.ic_refresh')).width(16).height(16).colorFilter(iconTint(this.getUIContext(), BODY))
-    }.width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
+    }.hoverEffect(HoverEffect.Highlight)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).width(28).height(26).backgroundColor(Color.Transparent).borderRadius(6)
       .accessibilityText('刷新本机地址').onClick(() => { this.refreshAddress() })
   }
 

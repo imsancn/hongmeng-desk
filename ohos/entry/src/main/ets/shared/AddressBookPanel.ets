@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { common } from '@kit.AbilityKit'
 import { AddressBook, Contact, METHODS, OpenRequest, PeerBookmark, DeskPage, ServerProfile } from './DeskStore'
-import { TEAL, SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, ON_PRIMARY, iconTint, CONTENT_WIDTH } from './Colors'
+import { TEAL, SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, iconTint, CONTENT_WIDTH } from './Colors'
 import { ServerSettings } from './ServerSettings'
-import { ChoiceBar, DeskField, Notice, PanelNote, TextAction } from './UiParts'
+import { ChoiceBar, DeskField, Notice, PanelNote, TextAction, DeskButton, ButtonVariant, ButtonSize } from './UiParts'
 
 enum BookTab { Devices, Contacts, Servers, History }
 
@@ -160,9 +160,8 @@ export struct AddressBookPanel {
         Column() {
           PanelNote({ text: '相同的主控 ID 会更新备注。接入前仍需核对身份。' })
         }.layoutWeight(1)
-        Button('保存', { type: ButtonType.Normal }).fontSize(14).height(40).width(84)
-          .backgroundColor(TEAL).fontColor(ON_PRIMARY).borderRadius(9)
-          .onClick(() => { this.saveContact() })
+        DeskButton({ label: '保存', variant: ButtonVariant.Primary, buttonSize: ButtonSize.M, span: 84,
+          onPress: () => { this.saveContact() } })
       }.width('100%')
     }.width('100%').backgroundColor(WASH).padding(14).borderRadius(12)
     ForEach(this.contacts, (person: Contact) => {
