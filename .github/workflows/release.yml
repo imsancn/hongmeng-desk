@@ -39,7 +39,10 @@ jobs:
             exit 1
           fi
           echo "RELEASE_VERSION=$VERSION" >> "$GITHUB_ENV"
-          cargo test --manifest-path core/Cargo.toml --locked
+          if ! cargo test --manifest-path core/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"; then
+            tail -n 40 "$RUNNER_TEMP/cargo-test.log" | sed 's/^/::error::/'
+            exit 1
+          fi
 
       - name: Generate release notes and source archives
         shell: bash
