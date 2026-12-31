@@ -7,6 +7,7 @@ import { AddressBook, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark
 import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, ON_DANGER, BANNER_START, iconTint, CONTENT_WIDTH } from '../shared/Colors'
+import { LayoutState } from '../shared/LayoutState'
 import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
@@ -78,10 +79,7 @@ export struct ControllerPanel {
   request: OpenRequest = new OpenRequest()
   onSession: (active: boolean) => void = (_active: boolean) => {}
   @State private state: CtrlStatus = native.status()
-  @State private wide: boolean = true
-  @State private inlineFields: boolean = true
-  @State private short: boolean = false
-  @State private tiny: boolean = false
+  @Consume layout: LayoutState
   @State private method: number = CtrlMethod.Relay
   @State private decoderPref: number = 0
   @State private automatic: boolean = true
@@ -883,24 +881,24 @@ export struct ControllerPanel {
 
   @Builder
   Credentials() {
-    Flex({ direction: this.inlineFields ? FlexDirection.Row : FlexDirection.Column,
+    Flex({ direction: (!this.layout.narrow || this.layout.short) ? FlexDirection.Row : FlexDirection.Column,
       justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Start }) {
       Column() {
-        DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.tiny,
+        DeskField({ label: '对方设备', value: this.target, limit: 32, dense: this.layout.tiny,
           hint: this.automatic ? '设备 ID 或 IP 地址' : (this.method === CtrlMethod.Relay ? '目标设备 ID' : 'IP 地址或 IP:端口'),
           onEdit: (v: string) => {
             // Recreating the form after a call can echo its initial text.
             if (v !== this.target) { this.selectTarget(v) }
           } })
-      }.width(this.inlineFields ? '53%' : '100%')
+      }.width((!this.layout.narrow || this.layout.short) ? '53%' : '100%')
       Column() {
-        DeskField({ label: this.unattended ? '访问码' : '连接码', value: this.password, kind: InputType.Password, dense: this.tiny,
-          hint: this.unattended ? '6 位访问码' : (this.tiny ? '连接码' : '连接码或访问密码'),
+        DeskField({ label: this.unattended ? '访问码' : '连接码', value: this.password, kind: InputType.Password, dense: this.layout.tiny,
+          hint: this.unattended ? '6 位访问码' : (this.layout.tiny ? '连接码' : '连接码或访问密码'),
           onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
-      }.width(this.inlineFields ? '44.5%' : '100%').margin({ top: this.inlineFields ? 0 : 14 })
+      }.width((!this.layout.narrow || this.layout.short) ? '44.5%' : '100%').margin({ top: (!this.layout.narrow || this.layout.short) ? 0 : 14 })
     }.width('100%')
     if (this.method === CtrlMethod.Lan) {
-      LanConfirmation({ accepted: $confirmedLan, dense: this.tiny })
+      LanConfirmation({ accepted: $confirmedLan, dense: this.layout.tiny })
     } else if (this.method === CtrlMethod.Pinned) {
       DeskField({ label: '目标设备 ID', value: this.peerId, hint: '对方显示的设备 ID', limit: 32,
         onEdit: (v: string) => { this.peerId = v } })
@@ -935,16 +933,16 @@ export struct ControllerPanel {
           onPress: () => { this.showSave = !this.showSave } })
       }
       Blank()
-      if (this.inlineFields) {
-        Column() { this.ConnectButton() }.width(this.short ? 120 : 164)
+      if ((!this.layout.narrow || this.layout.short)) {
+        Column() { this.ConnectButton() }.width(this.layout.short ? 120 : 164)
       }
     }.width('100%')
-    if (!this.inlineFields) { this.ConnectButton() }
+    if (!(!this.layout.narrow || this.layout.short)) { this.ConnectButton() }
   }
 
   @Builder
   ConnectButton() {
-    MainAction({ label: this.startReadOnly ? '开始观看' : '开始远控', dense: this.tiny,
+    MainAction({ label: this.startReadOnly ? '开始观看' : '开始远控', dense: this.layout.tiny,
       ready: !this.loadingId && (!this.unattended || !!this.controllerId) && (this.method !== CtrlMethod.Lan || this.confirmedLan),
       onPress: () => { this.startConnect() } })
   }
@@ -976,12 +974,12 @@ export struct ControllerPanel {
 
   @Builder
   Setup() {
-    Column({ space: this.tiny ? 6 : (this.short ? 12 : 32) }) {
+    Column({ space: this.layout.tiny ? 6 : (this.layout.short ? 12 : 32) }) {
       if (this.unattended) { this.ControllerIdentity() }
       else { this.homeHeader() }
-      Column({ space: this.tiny ? 6 : (this.short ? 8 : 16) }) {
+      Column({ space: this.layout.tiny ? 6 : (this.layout.short ? 8 : 16) }) {
         Row({ space: 8 }) {
-          Text('控制远端').fontSize(this.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
+          Text('控制远端').fontSize(this.layout.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
           TextAction({ label: this.showOptions ? '收起设置' : '连接设置', color: this.showOptions ? TEAL : BODY,
             icon: $r('app.media.ic_diagnostics'), onPress: () => { this.showOptions = !this.showOptions } })
         }.width('100%')
@@ -1021,7 +1019,7 @@ export struct ControllerPanel {
       }
       DeskButton({ label: '取消连接', variant: ButtonVariant.Ghost, buttonSize: ButtonSize.M,
         onPress: () => { this.stopSession('已取消连接。') } })
-    }.width('100%').padding(this.tiny ? 8 : 24).alignItems(HorizontalAlign.Center)
+    }.width('100%').padding(this.layout.tiny ? 8 : 24).alignItems(HorizontalAlign.Center)
   }
 
   private toggleTool(next: SessionTool): void {
@@ -1062,7 +1060,7 @@ export struct ControllerPanel {
         Text(this.state.encrypted === 1 ? '已加密' : '未加密').fontSize(13)
           .fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         Text(this.controlBadge()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(BODY)
-        if (this.wide) {
+        if (!this.layout.compact) {
           Text(this.peerLabel || this.target).fontSize(14).fontColor(MUTED)
             .maxLines(1).layoutWeight(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           this.SessionActions()
@@ -1078,7 +1076,7 @@ export struct ControllerPanel {
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(34).padding({ left: 12, right: 12 }).backgroundColor(RED).borderRadius(8)
           .accessibilityText('断开连接').onClick(() => { this.stopSession('已断开连接。') })
       }.width('100%')
-      if (!this.wide) {
+      if (!!this.layout.compact) {
         Scroll() {
           this.SessionActions()
         }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
@@ -1252,17 +1250,11 @@ export struct ControllerPanel {
             if (this.state.phase === CtrlPhase.Idle) { this.Setup() }
             else { this.ConnectingCard() }
           }.width('100%').constraintSize({ maxWidth: this.unattended ? 700 : CONTENT_WIDTH })
-            .padding({ left: this.short || !this.inlineFields ? 16 : 32, right: this.short || !this.inlineFields ? 16 : 32,
-              top: this.tiny ? 6 : (this.short ? 12 : 32), bottom: this.tiny ? 6 : (this.short ? 8 : 28) })
+            .padding({ left: this.layout.short || !(!this.layout.narrow || this.layout.short) ? 16 : 32, right: this.layout.short || !(!this.layout.narrow || this.layout.short) ? 16 : 32,
+              top: this.layout.tiny ? 6 : (this.layout.short ? 12 : 32), bottom: this.layout.tiny ? 6 : (this.layout.short ? 8 : 28) })
         }.width('100%').layoutWeight(1).align(this.state.phase === CtrlPhase.Idle ? Alignment.Top : Alignment.Center)
           .scrollBar(BarState.Auto)
       }
     }.width('100%').height('100%').backgroundColor(PAPER)
-      .onAreaChange((_old: Area, area: Area) => {
-        this.wide = Number(area.width) >= 780
-        this.short = Number(area.height) < 510
-        this.tiny = Number(area.height) < 310
-        this.inlineFields = Number(area.width) >= (this.short ? 380 : 520)
-      })
   }
 }

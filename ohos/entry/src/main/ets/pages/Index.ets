@@ -6,6 +6,7 @@ import { AddressBookPanel } from '../shared/AddressBookPanel'
 import { AboutButton } from '../shared/AboutButton'
 import { OpenRequest, DeskPage } from '../shared/DeskStore'
 import { TEAL, SOFT, INK, BODY, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
+import { LayoutState } from '../shared/LayoutState'
 import { Font, Radius, Space } from '../shared/Theme'
 import { ChoiceBar, TextAction } from '../shared/UiParts'
 
@@ -14,10 +15,7 @@ import { ChoiceBar, TextAction } from '../shared/UiParts'
 struct Index {
   @State private page: DeskPage = DeskPage.Control
   @State private active: boolean = false
-  @State private compact: boolean = false
-  @State private narrow: boolean = false
-  @State private short: boolean = false
-  @State private tiny: boolean = false
+  @Provide layout: LayoutState = new LayoutState()
   @State private localIp: string = ''
   private previous: DeskPage = DeskPage.Control
   private request: OpenRequest = new OpenRequest()
@@ -63,17 +61,17 @@ struct Index {
   @Builder
   TabItem(target: DeskPage, label: string, icon: Resource) {
     Button({ type: ButtonType.Normal }) {
-      Row({ space: this.compact ? 6 : 12 }) {
-        if (!this.narrow) {
+      Row({ space: this.layout.compact ? 6 : 12 }) {
+        if (!this.layout.narrow) {
           Image(icon).width(20).height(20).colorFilter(iconTint(this.getUIContext(), this.section() === target ? TEAL : BODY))
         }
-        Text(label).fontSize(this.compact ? 14 : 16)
+        Text(label).fontSize(this.layout.compact ? 14 : 16)
           .fontWeight(this.section() === target ? FontWeight.Bold : FontWeight.Regular)
           .fontColor(this.section() === target ? TEAL : BODY)
-      }.width('100%').justifyContent(this.compact ? FlexAlign.Center : FlexAlign.Start)
-        .padding({ left: this.compact ? 0 : 16 })
+      }.width('100%').justifyContent(this.layout.compact ? FlexAlign.Center : FlexAlign.Start)
+        .padding({ left: this.layout.compact ? 0 : 16 })
     }.hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.compact ? 36 : 46).width(this.compact ? '32%' : '100%').borderRadius(Radius.M)
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.layout.compact ? 36 : 46).width(this.layout.compact ? '32%' : '100%').borderRadius(Radius.M)
       .backgroundColor(this.section() === target ? SOFT : Color.Transparent)
       .accessibilityText(label + (this.section() === target ? '，已选中' : ''))
       .onClick(() => { this.open(target) })
@@ -90,7 +88,7 @@ struct Index {
   Sidebar() {
     Column({ space: 6 }) {
       Scroll() {
-        Column({ space: this.tiny ? 8 : 30 }) {
+        Column({ space: this.layout.tiny ? 8 : 30 }) {
           this.Brand()
           Column({ space: 6 }) {
             this.Tabs()
@@ -99,7 +97,7 @@ struct Index {
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
       Divider().color(LINE)
       AboutButton()
-    }.width(188).height('100%').padding({ top: this.tiny ? 8 : 22, left: 14, right: 14, bottom: 10 })
+    }.width(188).height('100%').padding({ top: this.layout.tiny ? 8 : 22, left: 14, right: 14, bottom: 10 })
       .alignItems(HorizontalAlign.Start).backgroundColor(WASH)
       .border({ width: { right: 1 }, color: LINE })
   }
@@ -125,8 +123,8 @@ struct Index {
         Text('共享本机').fontColor(TEAL).fontSize(15).fontWeight(FontWeight.Medium)
       }
     }.hoverEffect(HoverEffect.Highlight)
-        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
-      .margin({ top: this.short || this.narrow ? 0 : 12 })
+        .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).height(this.layout.tiny ? 34 : 38).borderRadius(9).backgroundColor(PAPER)
+      .margin({ top: this.layout.short || this.layout.narrow ? 0 : 12 })
       .padding({ left: 14, right: 14 }).accessibilityText('共享本机')
       .onClick(() => { this.open(DeskPage.Share) })
   }
@@ -143,7 +141,7 @@ struct Index {
   @Builder
   LocalDevice() {
     Row({ space: Space.M }) {
-      if (this.tiny) {
+      if (this.layout.tiny) {
         Row({ space: 6 }) {
           Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
           Text(this.localIp || '暂无地址').fontWeight(FontWeight.Bold).fontColor(INK)
@@ -151,24 +149,24 @@ struct Index {
           this.RefreshAddress()
         }.layoutWeight(1)
       } else {
-        Column({ space: this.short ? 0 : 4 }) {
+        Column({ space: this.layout.short ? 0 : 4 }) {
           Row({ space: 5 }) {
             Text('本机 IP').fontSize(Font.Body).fontColor(BODY)
             this.RefreshAddress()
           }
           Text(this.localIp || '暂无局域网地址').fontWeight(FontWeight.Bold).fontColor(INK)
-            .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.short || this.narrow ? 21 : 30) : 18)
-          if (!this.short && !this.narrow) { this.ShareButton() }
+            .maxLines(1).minFontSize(14).maxFontSize(this.localIp ? (this.layout.short || this.layout.narrow ? 21 : 30) : 18)
+          if (!this.layout.short && !this.layout.narrow) { this.ShareButton() }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       }
-      if (this.short || this.narrow) { this.ShareButton() }
-      if (!this.narrow && !this.tiny) {
-        Image($r('app.media.local_devices')).width(this.short ? '32%' : '44%')
-          .height(this.short ? 76 : 152).objectFit(ImageFit.Contain).accessibilityLevel('no')
+      if (this.layout.short || this.layout.narrow) { this.ShareButton() }
+      if (!this.layout.narrow && !this.layout.tiny) {
+        Image($r('app.media.local_devices')).width(this.layout.short ? '32%' : '44%')
+          .height(this.layout.short ? 76 : 152).objectFit(ImageFit.Contain).accessibilityLevel('no')
       }
-    }.width('100%').padding({ left: this.short || this.narrow ? 16 : 30, right: this.short || this.narrow ? 14 : 26,
-      top: this.tiny ? 5 : (this.short ? 8 : 16), bottom: this.tiny ? 5 : (this.short ? 8 : 16) })
-      .borderRadius(this.short ? 12 : 18).linearGradient({ angle: 110, colors: [[BANNER_START, 0], [BANNER_END, 1]] })
+    }.width('100%').padding({ left: this.layout.short || this.layout.narrow ? 16 : 30, right: this.layout.short || this.layout.narrow ? 14 : 26,
+      top: this.layout.tiny ? 5 : (this.layout.short ? 8 : 16), bottom: this.layout.tiny ? 5 : (this.layout.short ? 8 : 16) })
+      .borderRadius(this.layout.short ? 12 : 18).linearGradient({ angle: 110, colors: [[BANNER_START, 0], [BANNER_END, 1]] })
   }
 
   @Builder
@@ -176,25 +174,25 @@ struct Index {
     if (this.page === DeskPage.Share) {
       Row() {
         TextAction({ label: '‹  返回远程协助', color: BODY, onPress: () => { this.open(DeskPage.Control) } })
-        if (this.compact) {
+        if (this.layout.compact) {
           Blank()
           AboutButton({ compact: true })
         }
-      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 10, top: this.short ? 3 : 14 })
+      }.width('100%').constraintSize({ maxWidth: 700 }).padding({ left: 14, right: 10, top: this.layout.short ? 3 : 14 })
     } else if (this.section() === DeskPage.Standby) {
       Column() {
         ChoiceBar({ labels: ['本机值守', '连接值守设备'], selected: this.page === DeskPage.Standby ? 0 : 1,
           onSelect: (index: number) => { this.open(index === 0 ? DeskPage.Standby : DeskPage.Access) } })
-      }.width('100%').constraintSize({ maxWidth: 390 }).padding({ left: 18, right: 18, top: this.short ? 8 : 20 })
+      }.width('100%').constraintSize({ maxWidth: 390 }).padding({ left: 18, right: 18, top: this.layout.short ? 8 : 20 })
     }
   }
 
   build() {
     Row() {
-      if (!this.active && !this.compact) { this.Sidebar() }
+      if (!this.active && !this.layout.compact) { this.Sidebar() }
       Column() {
         if (!this.active) {
-          if (this.compact && this.page !== DeskPage.Share) { this.Topbar() }
+          if (this.layout.compact && this.page !== DeskPage.Share) { this.Topbar() }
           this.Subnavigation()
         }
         // Keep the role component mounted while the navigation is hidden.
@@ -216,10 +214,7 @@ struct Index {
       }.height('100%').layoutWeight(1)
     }.width('100%').height('100%').backgroundColor(PAPER)
       .onAreaChange((_old: Area, area: Area) => {
-        this.compact = Number(area.width) < 780
-        this.narrow = Number(area.width) < 560
-        this.short = Number(area.height) < (this.compact ? 560 : 510)
-        this.tiny = Number(area.height) < 360
+        this.layout = new LayoutState(Number(area.width), Number(area.height))
       })
   }
 }

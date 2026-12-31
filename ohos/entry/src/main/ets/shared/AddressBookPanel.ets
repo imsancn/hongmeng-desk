@@ -2,6 +2,7 @@
 import { common } from '@kit.AbilityKit'
 import { AddressBook, Contact, METHODS, OpenRequest, PeerBookmark, DeskPage, ServerProfile } from './DeskStore'
 import { TEAL, SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, iconTint, CONTENT_WIDTH } from './Colors'
+import { LayoutState } from './LayoutState'
 import { ServerSettings } from './ServerSettings'
 import { ChoiceBar, DeskField, Notice, PanelNote, TextAction, DeskButton, ButtonVariant, ButtonSize } from './UiParts'
 
@@ -10,7 +11,7 @@ enum BookTab { Devices, Contacts, Servers, History }
 @Component
 export struct AddressBookPanel {
   onOpen: (page: DeskPage, request: OpenRequest) => void = (_section: DeskPage, _request: OpenRequest) => {}
-  @State private wide: boolean = true
+  @Consume layout: LayoutState
   @State private tab: BookTab = BookTab.Devices
   private scroll: Scroller = new Scroller()
   @State private tip: string = ''
@@ -146,15 +147,15 @@ export struct AddressBookPanel {
   @Builder
   Contacts() {
     Column({ space: 12 }) {
-      Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column, justifyContent: FlexAlign.SpaceBetween }) {
+      Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column, justifyContent: FlexAlign.SpaceBetween }) {
         Column() {
           DeskField({ value: this.contactId, hint: '主控 ID', limit: 32,
             onEdit: (v: string) => { this.contactId = v } })
-        }.width(this.wide ? '49%' : '100%')
+        }.width(!this.layout.narrow ? '49%' : '100%')
         Column() {
           DeskField({ value: this.alias, hint: '联系人备注', limit: 24,
             onEdit: (v: string) => { this.alias = v }, onDone: () => { this.saveContact() } })
-        }.width(this.wide ? '49%' : '100%').margin({ top: this.wide ? 0 : 10 })
+        }.width(!this.layout.narrow ? '49%' : '100%').margin({ top: !this.layout.narrow ? 0 : 10 })
       }.width('100%')
       Row({ space: 10 }) {
         Column() {
@@ -165,11 +166,11 @@ export struct AddressBookPanel {
       }.width('100%')
     }.width('100%').backgroundColor(WASH).padding(14).borderRadius(12)
     ForEach(this.contacts, (person: Contact) => {
-      Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column,
-        alignItems: this.wide ? ItemAlign.Center : ItemAlign.Start }) {
+      Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column,
+        alignItems: !this.layout.narrow ? ItemAlign.Center : ItemAlign.Start }) {
         Column() {
           this.ItemTitle(person.alias, person.id, $r('app.media.ic_contacts'))
-        }.width(this.wide ? '60%' : '100%')
+        }.width(!this.layout.narrow ? '60%' : '100%')
         Row({ space: 6 }) {
           TextAction({ label: '用于值守', onPress: () => { this.chooseContact(person) } })
           TextAction({ label: '编辑', color: BODY, onPress: () => {
@@ -178,7 +179,7 @@ export struct AddressBookPanel {
             this.scroll.scrollEdge(Edge.Top)
           } })
           TextAction({ label: '移除', color: RED, onPress: () => { this.saveContact(person.id) } })
-        }.width(this.wide ? '40%' : '100%').justifyContent(FlexAlign.End)
+        }.width(!this.layout.narrow ? '40%' : '100%').justifyContent(FlexAlign.End)
       }.width('100%')
       Divider().color(LINE)
     }, (person: Contact) => person.id + ' ' + person.alias)
@@ -201,16 +202,16 @@ export struct AddressBookPanel {
       }
     }
     ForEach(this.servers, (profile: ServerProfile) => {
-      Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column,
-        alignItems: this.wide ? ItemAlign.Center : ItemAlign.Start }) {
+      Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column,
+        alignItems: !this.layout.narrow ? ItemAlign.Center : ItemAlign.Start }) {
         Column() {
           this.ItemTitle(profile.name, profile.hbbs, $r('app.media.ic_server_relay'))
-        }.width(this.wide ? '55%' : '100%')
+        }.width(!this.layout.narrow ? '55%' : '100%')
         Row({ space: 5 }) {
           TextAction({ label: '控制远端', onPress: () => { this.chooseServer(profile, DeskPage.Control) } })
           TextAction({ label: '共享本机', onPress: () => { this.chooseServer(profile, DeskPage.Share) } })
           TextAction({ label: '移除', color: RED, onPress: () => { this.removeServer(profile.name) } })
-        }.width(this.wide ? '45%' : '100%').justifyContent(FlexAlign.End)
+        }.width(!this.layout.narrow ? '45%' : '100%').justifyContent(FlexAlign.End)
       }.width('100%')
       Divider().color(LINE)
     }, (profile: ServerProfile) => profile.name + profile.hbbs + profile.hbbr + profile.key)
@@ -247,7 +248,7 @@ export struct AddressBookPanel {
         }.width('100%').padding({ top: 8, bottom: 20 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }.width('100%').height('100%').constraintSize({ maxWidth: CONTENT_WIDTH })
-      .padding({ left: this.wide ? 30 : 16, right: this.wide ? 30 : 16, top: this.wide ? 32 : 18 })
-      .backgroundColor(PAPER).onAreaChange((_old: Area, area: Area) => { this.wide = Number(area.width) >= 600 })
+      .padding({ left: !this.layout.narrow ? 30 : 16, right: !this.layout.narrow ? 30 : 16, top: !this.layout.narrow ? 32 : 18 })
+      .backgroundColor(PAPER)
   }
 }

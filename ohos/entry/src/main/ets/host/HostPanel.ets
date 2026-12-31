@@ -7,6 +7,7 @@ import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
 import { DURATIONS, DURATION_NAMES, STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, RED, INK, BODY, MUTED, PAPER, WASH, LINE, CODE_BG, CODE_TEXT, CODE_CAPTION, CODE_ACTION, ON_PRIMARY, ON_DANGER, ON_CODE, BANNER_START, iconTint } from '../shared/Colors'
+import { LayoutState } from '../shared/LayoutState'
 import { ChoiceBar, DeskField, DetailRow, LanConfirmation, MainAction, Notice, PanelHeading, PanelNote, PasteTextButton, TextAction, DeskButton, ButtonVariant, ButtonSize, DeskCheck } from '../shared/UiParts'
 import { ServerSettings } from '../shared/ServerSettings'
 
@@ -15,8 +16,7 @@ export struct HostPanel {
   request: OpenRequest = new OpenRequest()
   onSession: (active: boolean) => void = (_active: boolean) => {}
   @State private state: HostStatus = native.status()
-  @State private wide: boolean = true
-  @State private short: boolean = false
+  @Consume layout: LayoutState
   @State private editingAddress: boolean = false
   @State private method: number = Method.Lan
   @State private encoder: number = 0
@@ -428,15 +428,15 @@ export struct HostPanel {
         }
       }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').scrollBar(BarState.Auto)
     }
-    Flex({ direction: this.wide ? FlexDirection.Row : FlexDirection.Column,
-      alignItems: this.wide ? ItemAlign.Center : ItemAlign.Start, justifyContent: FlexAlign.SpaceBetween }) {
+    Flex({ direction: !this.layout.narrow ? FlexDirection.Row : FlexDirection.Column,
+      alignItems: !this.layout.narrow ? ItemAlign.Center : ItemAlign.Start, justifyContent: FlexAlign.SpaceBetween }) {
       Text('值守时长').fontSize(14).fontColor(BODY)
       Column({ space: 4 }) {
         ChoiceBar({ labels: DURATION_NAMES.slice(0, 3), selected: this.durationIndex,
           onSelect: (index: number) => { this.durationIndex = index } })
         ChoiceBar({ labels: DURATION_NAMES.slice(3), selected: this.durationIndex - 3,
           onSelect: (index: number) => { this.durationIndex = index + 3 } })
-      }.width(this.wide ? '84%' : '100%').margin({ top: this.wide ? 0 : 6 })
+      }.width(!this.layout.narrow ? '84%' : '100%').margin({ top: !this.layout.narrow ? 0 : 6 })
     }.width('100%')
     PanelNote({ text: DURATIONS[this.durationIndex] === -1 ?
       '永久有效的授权没有倒计时。锁屏、熄屏、退出应用或结束值守会使访问码失效。' :
@@ -445,7 +445,7 @@ export struct HostPanel {
 
   @Builder
   Setup() {
-    Column({ space: this.short ? (this.unattended ? 6 : 10) : 16 }) {
+    Column({ space: this.layout.short ? (this.unattended ? 6 : 10) : 16 }) {
       Row({ space: 8 }) {
         if (this.unattended) {
           Text(this.showSettings ? '连接方式' : METHODS[this.method])
@@ -484,7 +484,7 @@ export struct HostPanel {
       }
       if (this.unattended && !this.showSettings) {
         if (this.method === Method.Lan) {
-          LanConfirmation({ accepted: $confirmedLan, dense: this.short })
+          LanConfirmation({ accepted: $confirmedLan, dense: this.layout.short })
         }
       } else if (this.method === Method.Relay) {
         ServerSettings({ profile: $profile, profiles: $servers, expanded: $editingServer, book: this.book,
@@ -493,7 +493,7 @@ export struct HostPanel {
         this.LanForm()
       }
       if (this.unattended) { this.LeaseForm() }
-      MainAction({ label: this.unattended ? '准备无人值守' : '生成一次性连接码', dense: this.unattended && this.short,
+      MainAction({ label: this.unattended ? '准备无人值守' : '生成一次性连接码', dense: this.unattended && this.layout.short,
         ready: this.unattended ? (this.targetId.trim().length > 0 && (this.method !== Method.Lan || this.confirmedLan)) :
           this.method !== Method.Lan || this.confirmedLan,
         onPress: () => { this.begin() } })
@@ -518,7 +518,7 @@ export struct HostPanel {
       Text('本次访问码 · 6 位数字').fontSize(14).fontColor(CODE_CAPTION)
       Row({ space: 10 }) {
         Text(formatAccessCode(this.password)).fontFamily('monospace').fontWeight(FontWeight.Bold)
-          .fontSize(this.wide ? 32 : 24).letterSpacing(2).fontColor(CODE_TEXT).layoutWeight(1)
+          .fontSize(!this.layout.narrow ? 32 : 24).letterSpacing(2).fontColor(CODE_TEXT).layoutWeight(1)
         Button('复制访问码', { type: ButtonType.Normal }).hoverEffect(HoverEffect.Highlight)
         .stateStyles({ pressed: { .opacity(0.82) }, focused: { .border({ width: 2, color: BODY }) } }).borderRadius(8).fontSize(13).height(32).backgroundColor(CODE_ACTION).fontColor(ON_CODE)
           .onClick(() => { this.copy(this.password) })
@@ -650,7 +650,7 @@ export struct HostPanel {
           Text(this.method === Method.Relay ? '本机设备 ID' : '本机连接地址').fontSize(14).fontColor(BODY)
           Row({ space: 6 }) {
             Text(this.method === Method.Relay ? this.deviceId : this.address())
-              .fontSize(this.wide ? 24 : 19).fontWeight(FontWeight.Medium).fontColor(INK)
+              .fontSize(!this.layout.narrow ? 24 : 19).fontWeight(FontWeight.Medium).fontColor(INK)
               .layoutWeight(1).wordBreak(WordBreak.BREAK_ALL)
             TextAction({ label: '复制', onPress: () => {
               this.copy(this.method === Method.Relay ? this.deviceId : this.address())
@@ -669,7 +669,7 @@ export struct HostPanel {
               TextAction({ label: '更换', icon: $r('app.media.ic_refresh'), onPress: () => { this.replaceInvite() } })
             }
           }.width('100%')
-          Text(formatAccessCode(this.password)).fontSize(this.wide ? 34 : 25).fontWeight(FontWeight.Bold)
+          Text(formatAccessCode(this.password)).fontSize(!this.layout.narrow ? 34 : 25).fontWeight(FontWeight.Bold)
             .fontColor(TEAL).fontFamily('monospace').letterSpacing(2).wordBreak(WordBreak.BREAK_ALL)
         }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(14).backgroundColor(BANNER_START)
         PanelNote({ text: '仅发给你信任的人。等待连接时，请保持本窗口在前台。' })
@@ -802,7 +802,7 @@ export struct HostPanel {
   @Builder
   Header() {
     Row({ space: 10 }) {
-      if (this.wide) {
+      if (!this.layout.narrow) {
         Image($r('app.media.app_icon')).width(38).height(38)
         Column({ space: 2 }) {
           Text('HMDesk').fontSize(22).fontWeight(FontWeight.Bold).fontColor(INK)
@@ -856,12 +856,8 @@ export struct HostPanel {
             if (this.showDetails) { this.Diagnostics() }
           }
         }.width('100%').constraintSize({ maxWidth: 700 }).alignItems(HorizontalAlign.Start)
-          .padding({ left: 20, right: 20, top: this.short ? 8 : 22, bottom: 24 })
+          .padding({ left: 20, right: 20, top: this.layout.short ? 8 : 22, bottom: 24 })
       }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Auto)
     }.width('100%').height('100%').backgroundColor(PAPER)
-      .onAreaChange((_old: Area, area: Area) => {
-        this.wide = Number(area.width) >= 580
-        this.short = Number(area.height) < 450
-      })
   }
 }
