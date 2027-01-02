@@ -116,6 +116,7 @@ export interface ControllerApi {
   readonly text: (field: number) => string;
   readonly readFrame: (reuse?: ArrayBuffer) => ArrayBuffer | undefined;
   readonly readFrameSnapshot: (afterGeneration: number, afterSeq: number, reuse?: ArrayBuffer) => FrameSnapshot | undefined;
+  readonly setPreviewVisible: (visible: boolean) => void;
   readonly reportUiSubmit: (ok: boolean) => void;
   readonly setRenderSurface: (surfaceId: string, width: number, height: number) => boolean;
   readonly clearRenderSurface: () => void;

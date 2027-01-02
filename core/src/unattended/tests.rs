@@ -689,6 +689,10 @@ fn ffi_unattended_r1_r2_r3_loopback_h264_and_vp8_matrix() {
             )
         };
         assert_eq!(rc, 0, "{tag} hm_begin failed");
+        // A completed write from another host (e.g. a closing invitation) must
+        // never be counted as the first frame of this active capture.
+        crate::ffi::notify_tx_written(&host(false), 2, 1, 42);
+        assert_eq!(obs.calls.load(Ordering::SeqCst), 0);
         let pw = read_text(0);
         assert_eq!(pw.len(), CODE_LEN);
         let pk_bytes = if method == 1 {

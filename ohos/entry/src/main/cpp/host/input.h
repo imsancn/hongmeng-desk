@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #pragma once
+#include "../shared/perf_obs.h"
 #include "host.h"
 #include <multimodalinput/oh_input_manager.h>
 #include <multimodalinput/oh_key_code.h>
@@ -11,11 +12,23 @@
 #include <time.h>
 
 namespace hm {
+#if HMDESK_PERF_OBS
+struct PointerPerf {
+    uint64_t moves = 0, merged = 0;
+    perf::Hist queueUs{}, applyUs{};
+};
+#endif
+
 static_assert(KEYCODE_A == 2017 && KEYCODE_0 == 2000 && KEYCODE_CTRL_LEFT == 2072 && KEYCODE_ENTER == 2054 &&
               KEYCODE_F12 == 2101 && KEYCODE_NUMPAD_EQUALS == 2120);
 
 class Input {
     using Clock = std::chrono::steady_clock;
+#if HMDESK_PERF_OBS
+    // Separate from the injection gate: collecting a window never waits on an OS call.
+    std::mutex perfGate;
+    PointerPerf pointerPerf{};
+#endif
     std::mutex gate;
     std::vector<int> heldKeys;
     int heldButtons = 0, x = 0, y = 0;
@@ -168,6 +181,15 @@ class Input {
   public:
     std::atomic<int> grant{UNAUTHORIZED}, error{0};
 
+#if HMDESK_PERF_OBS
+    PointerPerf takePointerPerf() {
+        std::lock_guard<std::mutex> lock(perfGate);
+        const auto out = pointerPerf;
+        pointerPerf = {};
+        return out;
+    }
+#endif
+
     void reset(int w, int h, int displayId) {
         std::lock_guard<std::mutex> lock(gate);
         width = w;
@@ -177,6 +199,9 @@ class Input {
         y = h / 2;
         error = 0;
         activeSession = 0;
+#if HMDESK_PERF_OBS
+        takePointerPerf();
+#endif
     }
 
     void revoke() {
@@ -275,7 +300,13 @@ class Input {
         int appliedCount = 0;
         for (int n = 0; n < 32; ++n) {
             InputEvent event{};
+#if HMDESK_PERF_OBS
+            uint64_t queueUs = 0;
+            uint32_t merged = 0;
+            const int got = hm_poll_timed(&event, &queueUs, &merged);
+#else
             const int got = hm_poll(&event);
+#endif
             if (got < 0 && session.unattended && notification.load() != UNAUTHORIZED) {
                 const auto current = hm_status();
                 if (current.pregranted && current.phase != SHARING) {
@@ -290,11 +321,24 @@ class Input {
             if (!got)
                 return appliedCount;
             bool effective = false;
+#if HMDESK_PERF_OBS
+            const int64_t startUs = event.kind == 1 ? nowUs() : 0;
+#endif
             if (const int rc = apply(event, effective); rc != INPUT_SUCCESS) {
                 error = rc;
                 revokeLocked();
                 return 0;
             }
+#if HMDESK_PERF_OBS
+            if (event.kind == 1 && effective) {
+                const int64_t applyUs = nowUs() - startUs;
+                std::lock_guard<std::mutex> stats(perfGate);
+                ++pointerPerf.moves;
+                pointerPerf.merged += merged;
+                pointerPerf.queueUs.record(static_cast<int64_t>(queueUs));
+                pointerPerf.applyUs.record(applyUs);
+            }
+#endif
             if (effective)
                 ++appliedCount;
         }

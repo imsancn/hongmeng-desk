@@ -88,5 +88,24 @@ int main() {
         assert(got && got->generation == g2 && got->seq == 1);
     }
 
+    // 7. Busy readers must not turn the three-slot pool into unbounded
+    // overflow allocations. The next publication can reuse a released slot.
+    {
+        SnapshotStore store;
+        const auto generation = store.resetGeneration();
+        uint64_t replaced = 0;
+        std::shared_ptr<const FrameSnapshot> readers[SnapshotStore::kMaxPoolSlots];
+        for (auto& reader : readers) {
+            auto slot = store.acquireWritableSlot(128, 72, 128, 72);
+            assert(slot && store.publish(generation, std::move(slot), replaced));
+            reader = store.readLatestAny();
+        }
+        assert(!store.acquireWritableSlot(128, 72, 128, 72));
+        readers[0].reset();
+        auto fresh = store.acquireWritableSlot(320, 180, 320, 180);
+        assert(fresh && store.publish(generation, std::move(fresh), replaced));
+        assert(readers[1]->width == 128 && store.latestMeta().width == 320);
+    }
+
     return 0;
 }

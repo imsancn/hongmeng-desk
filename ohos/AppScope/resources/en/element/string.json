@@ -5,6 +5,10 @@
       "value": "OHDesk"
     },
     {
+      "name": "distributed_reason",
+      "value": "List online trusted devices on request and send a pinned connection invite to the device you choose. The code stays separate."
+    },
+    {
       "name": "clipboard_reason",
       "value": "Send newly copied plain text to the peer when automatic sync is enabled in an encrypted session."
     },

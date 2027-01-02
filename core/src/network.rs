@@ -343,6 +343,7 @@ pub fn run(host: &Host) -> Result<(), Failure> {
         }
         let reason = connection(host).err().unwrap_or(Failure::None);
         let delay = host.lock().return_to_standby(reason)?;
+        host.input_cv.notify_all();
         let wait = Instant::now();
         while wait.elapsed() < delay {
             host.check()?;

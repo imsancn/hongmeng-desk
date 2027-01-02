@@ -2,7 +2,7 @@
 //! Translate only desktop keyboard and pointer messages into enumerated API 23 events.
 //! Unrecognized keys, OS power actions and unbounded strings are never forwarded.
 use crate::wire::message::{self as m, ControlKey as K};
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::OnceLock, time::Instant};
 
 const MOVE: i32 = 1;
 const DOWN: i32 = 2;
@@ -16,6 +16,66 @@ const ALT: i32 = 2045;
 const META: i32 = 2076;
 const LIMIT: usize = 128;
 
+// A desktop client without a shape falls back to a small dot. Give it an
+// outlined arrow whose tip is the actual click location. No position is sent:
+// the controller's window system moves this cursor without waiting for video.
+pub(crate) fn desktop_cursor() -> m::CursorData {
+    const ARROW: &[&[u8]] = &[
+        b"#",
+        b"##",
+        b"#W#",
+        b"#WW#",
+        b"#WWW#",
+        b"#WWWW#",
+        b"#WWWWW#",
+        b"#WWWWWW#",
+        b"#WWWWWWW#",
+        b"#WWWWWWWW#",
+        b"#WWWWWWWWW#",
+        b"#WWWWWWWWWW#",
+        b"#WWWWWWWWWWW#",
+        b"#WWWWWWWWWWWW#",
+        b"#WWWWWWWWWWWWW#",
+        b"#WWWWWWWWWWWWWW#",
+        b"#WWWWWWWWW######",
+        b"#WWWWW#WWW#",
+        b"#WWWW##WWWW#",
+        b"#WWW#  #WWW#",
+        b"#WW#   #WWWW#",
+        b"#W#     #WWW#",
+        b"##      #WWWW#",
+        b"#        #WWW#",
+        b"         #WW##",
+        b"          ##",
+    ];
+    static COLORS: OnceLock<bytes::Bytes> = OnceLock::new();
+    let colors = COLORS.get_or_init(|| {
+        use ruzstd::encoding::{compress_to_vec, CompressionLevel};
+        let mut rgba = [0u8; 32 * 32 * 4];
+        for (y, row) in ARROW.iter().enumerate() {
+            for (x, px) in row.iter().enumerate() {
+                if *px == b' ' {
+                    continue;
+                }
+                let i = ((y + 2) * 32 + x + 2) * 4;
+                let c = if *px == b'W' { 255 } else { 17 };
+                rgba[i..i + 4].copy_from_slice(&[c, c, c, 255]);
+            }
+        }
+        compress_to_vec(&rgba[..], CompressionLevel::Fastest).into()
+    });
+    m::CursorData {
+        // RustDesk 1.5: low 53 bits of XXH3(width, height, hotx, hoty as LE i32, RGBA).
+        id: 4_147_395_825_721_298,
+        hotx: 2,
+        hoty: 2,
+        width: 32,
+        height: 32,
+        colors: colors.clone(),
+        ..Default::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct Event {
@@ -25,11 +85,17 @@ pub struct Event {
     pub y: i32,
 }
 
+pub(crate) struct QueuedEvent {
+    pub event: Event,
+    pub arrived: Instant,
+    pub merged: u32,
+}
+
 #[derive(Default)]
 pub struct Input {
     pub enabled: bool,
     pub overflow: bool,
-    queue: VecDeque<Event>,
+    queue: VecDeque<QueuedEvent>,
     position: Option<(i32, i32)>,
     buttons: i32,
     held: Vec<i32>,
@@ -48,7 +114,16 @@ impl Input {
         self.buttons = 0;
     }
 
+    #[cfg(test)]
     pub fn pop(&mut self) -> Option<Event> {
+        self.pop_timed().map(|item| item.event)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.enabled || self.queue.is_empty()
+    }
+
+    pub fn pop_timed(&mut self) -> Option<QueuedEvent> {
         if self.enabled {
             self.queue.pop_front()
         } else {
@@ -56,23 +131,29 @@ impl Input {
         }
     }
 
-    pub fn is_empty(&self) -> bool {
-        !self.enabled || self.queue.is_empty()
-    }
-
     fn push(&mut self, ev: Event) {
         if !self.enabled {
             return;
         }
-        if ev.kind == MOVE
-            && self
-                .queue
-                .back()
-                .is_some_and(|last| last.kind == MOVE && last.code == ev.code)
-        {
-            *self.queue.back_mut().unwrap() = ev;
-        } else if self.queue.len() < LIMIT {
-            self.queue.push_back(ev);
+        let arrived = Instant::now();
+        // Never wait to form a batch. Only replace undelivered positions within
+        // the same gesture, keeping both the latest sample and its arrival time.
+        if ev.kind == MOVE {
+            if let Some(last) = self.queue.back_mut() {
+                if last.event.kind == MOVE && last.event.code == ev.code {
+                    last.event = ev;
+                    last.arrived = arrived;
+                    last.merged = last.merged.saturating_add(1);
+                    return;
+                }
+            }
+        }
+        if self.queue.len() < LIMIT {
+            self.queue.push_back(QueuedEvent {
+                event: ev,
+                arrived,
+                merged: 0,
+            });
         } else {
             // Never discard only the UP half of a gesture. The platform pump will
             // release everything already applied, then require a new local grant.

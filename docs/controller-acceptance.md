@@ -6,13 +6,14 @@
 
 - 记录测试机系统构建号、CPU、GPU、分辨率、HAP 的 SHA-256、Windows RustDesk 版本（1.5.5）及自建 `hbbs`/`hbbr` 版本。
 - 使用 `.\tools\Build-App.ps1 -ToolHome 'E:\github\hmdesk\.local'` 构建未签名包，再用 `.\tools\Sign-App.ps1 -DeviceProfile <单设备profile.json>` 为目标测试机签署调试包。
-- 校验 `module.json` 仅包含 `ohos.permission.INTERNET` 和 `ohos.permission.READ_PASTEBOARD`，单包仅含一个 `EntryAbility` 与一个 `libs/x86_64/libentry.so`。
+- 验收当前版本时按[构建说明](build.md)检查四项声明权限、一个 `EntryAbility` 与一个 `libs/x86_64/libentry.so`。另执行[邀请卡和前后台切换用例](distributed-invite.md#双机验收)。
 - 准备一台已安装 OHDesk 1.2.0 的 KaihongOS PC、一台运行原版 Windows RustDesk 1.5.5 的 PC，以及一套可连通的自建 `hbbs + hbbr`。双机联调按各自设备签名。
 
 ## 自动化核心测试（合并后待复核）
 
 ```powershell
 .\tools\Test-Core.ps1 -ToolHome 'E:\github\hmdesk\.local'
+node --test tests/controller/stream-meter.test.mjs
 ```
 
 | 编号 | 用例 | 预期 | 实际 |
@@ -40,6 +41,9 @@
 | M9 | **编码偏好与分辨率变化** | 依次测试「自动」「软件 H.264」「仅 VP8」；在虚拟机上「自动」能无输出回退软解；切换远端分辨率后能重新出画 | 待测 |
 | M10 | **地址簿、会话工具与断线释放** | 保存、使用、移除服务器与书签，重启保留且不含密码。在「详情」点击「刷新画面」恢复关键帧。收起「快捷输入」并点击画面后，应能继续按键。「断开」、被控「停止共享」与网络断开均能释放会话 | 待测 |
 | M11 | **1080p 连续 60 秒性能观察**（直连 vs 中继） | 在「详情」记录解码器、显示 FPS、接收 Mbps、RTT ms 和丢帧数，另用系统工具记录 CPU 和内存 | 待测 |
+| M12 | **右下角监控**　在普通远控与连接值守设备时依次切换「隐藏监控」「显示监控」，拖动「详情 → 监控透明度」，断开后重进 | 默认显示、透明度 20%，范围 0%–80%，步长 5%。重进后沿用显示偏好，会话时间和速率重新采样。隐藏后位置无占位 | 待测 |
+| M13 | **监控与远程输入**　分别在 PixelMap、Surface 和回退路径下缩放窗口。对照开关前后在浮层覆盖区域的点击、拖拽和滚轮，检查画面黑边 | 监控不抢焦点，视频尺寸和输入映射不变，落在黑边的输入仍被忽略。小窗口保留帧率、码率和 RTT | 待测 |
+| M14 | **读数核对**　连接后等待两次刷新，依次观察连续运动、静止、解码器切换、断线重连 | 提交帧率与详情一致，无提交时帧间隔显示「—」。RTT 等待探测时显示「—」。丢帧为本机累计视频丢弃数，帧间隔为采样窗时长除以提交数。切代不出现负速率 | 待测 |
 
 ## 无人值守联调
 

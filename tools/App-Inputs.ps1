@@ -82,13 +82,18 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate, [strin
         try { $meta = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
         $libs = @($zip.Entries | Where-Object { $_.FullName -like 'libs/*.so' })
         $module = $meta.module
+        $distributed = $module.requestPermissions | Where-Object { $_.name -ceq 'ohos.permission.DISTRIBUTED_DATASYNC' }
         if ($meta.app.bundleName -cne $Identity.bundleName -or $meta.app.versionName -cne $Identity.versionName -or
             $meta.app.versionCode -ne $Identity.versionCode -or $meta.app.debug -ne $true -or
             $meta.app.minAPIVersion -ne 23 -or $meta.app.targetAPIVersion -ne 23 -or
             $module.name -cne 'entry' -or $module.type -cne 'entry' -or $module.mainElement -cne 'EntryAbility' -or
             @($module.abilities).Count -ne 1 -or $module.abilities[0].name -cne 'EntryAbility' -or
-            @($module.requestPermissions).Count -ne 3 -or $module.extensionAbilities -or
+            $module.abilities[0].launchType -cne 'singleton' -or $module.abilities[0].exported -ne $true -or
+            @($module.requestPermissions).Count -ne 4 -or $module.extensionAbilities -or
             @($module.requestPermissions.name) -cnotcontains 'ohos.permission.INTERNET' -or
+            !$distributed -or $distributed.reason -cne '$string:distributed_reason' -or
+            $distributed.usedScene.when -cne 'inuse' -or @($distributed.usedScene.abilities).Count -ne 1 -or
+            $distributed.usedScene.abilities[0] -cne 'EntryAbility' -or
             @($module.requestPermissions.name) -cnotcontains 'ohos.permission.CUSTOM_SCREEN_RECORDING' -or
             @($module.requestPermissions.name) -cnotcontains 'ohos.permission.READ_PASTEBOARD' -or
             $libs.Count -ne 1 -or $libs[0].FullName -cne 'libs/x86_64/libentry.so') {
@@ -100,11 +105,11 @@ function Confirm-AppPackage([string]$Path, $Identity, [string]$BuildDate, [strin
         $reader = [IO.BinaryReader]::new($abc.Open())
         try { $text = [Text.Encoding]::ASCII.GetString($reader.ReadBytes([int]$abc.Length)) }
         finally { $reader.Dispose() }
-        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','SettingsPanel','AboutPanel','ClipboardSync','requestPermissionsFromUser','openPermissionOnSetting') {
+        foreach ($component in 'ControllerPanel','HostPanel','AddressBookPanel','Unattended','SettingsPanel','AboutPanel','ClipboardSync','requestPermissionsFromUser','openPermissionOnSetting','InvitePicker','InviteReview','DisplayLoop') {
             if (!$text.Contains($component)) { throw "Missing ArkTS component $component" }
         }
         if ($BuildDate -and !$text.Contains($BuildDate)) { throw "Missing build date $BuildDate in ArkTS bytecode." }
         if ($BuildCommit -and !$text.Contains($BuildCommit)) { throw "Missing build commit $BuildCommit in ArkTS bytecode." }
-        Write-Host 'OK  OHDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET + READ_PASTEBOARD + manual CUSTOM_SCREEN_RECORDING'
+        Write-Host 'OK  OHDesk: one entry, both roles, one x86_64 native library, API 23, INTERNET + READ_PASTEBOARD + manual CUSTOM_SCREEN_RECORDING + on-demand DISTRIBUTED_DATASYNC'
     } finally { $zip.Dispose() }
 }

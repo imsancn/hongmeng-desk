@@ -17,10 +17,12 @@
 | [pacer.h](../ohos/entry/src/main/cpp/host/pacer.h)、[rate_state.h](../ohos/entry/src/main/cpp/host/rate_state.h)、[enc_watchdog.h](../ohos/entry/src/main/cpp/host/enc_watchdog.h)、[oh_h264_enc.h](../ohos/entry/src/main/cpp/host/oh_h264_enc.h) | 无漂移有理数帧节拍、采屏帧率提示状态机、编码卡死看门狗、AVCodec 首帧监控与释放 |
 | [bitrate_ctrl.h](../ohos/entry/src/main/cpp/host/bitrate_ctrl.h)、[idle_throttle.h](../ohos/entry/src/main/cpp/host/idle_throttle.h) | 可选构建开关控制的滞回式码率自适应与静帧降采样节流（默认关闭，与无人值守零外发隔离） |
 | [perf_obs.h](../ohos/entry/src/main/cpp/shared/perf_obs.h) 和 [perf.rs](../core/src/perf.rs) | `perf.v1` 214 有限桶 + 1 溢出桶零隐私性能直方图与双端 ABI 常量 |
-| [input.rs](../core/src/input.rs) 和 [input.h](../ohos/entry/src/main/cpp/host/input.h) | RustDesk 到 OpenHarmony 键码映射、授权状态、队列、按键和按钮释放 |
-| [tests/native/](../tests/native/) | 9 组原生 C++ 单元测试，覆盖帧率状态机、节拍器、看门狗、跨距像素、Surface、自适应码率与跨进程回环桥接 |
+| [input.rs](../core/src/input.rs)、[input.h](../ohos/entry/src/main/cpp/host/input.h) 和 [input_worker.h](../ohos/entry/src/main/cpp/host/input_worker.h) | RustDesk 到 OpenHarmony 键码映射、授权、输入队列、独立消费线程与按键释放 |
+| [tests/native/](../tests/native/) | 10 组原生 C++ 测试，覆盖帧率状态机、节拍器、看门狗、跨距像素、Surface、自适应码率、输入线程与跨进程回环桥接 |
 
 ## 逐次确认时序
+
+公钥直连支持[跨设备邀请卡](distributed-invite.md)。机主可在准备页手动选择系统可信设备，进入等待阶段后另行发送。卡片只传输私网端点、设备 ID、公钥和有效期。分布式拉起与本机手动粘贴共用同一套校验，连接码、身份验证、本机审批和采屏授权仍需分别完成。
 
 1. **准备** 本地用户发起邀请。读主屏尺寸及方向，创建独立会话。直连只绑定指定的 RFC 1918 地址或回环 IPv4，端口 1024 至 65535，拒绝任意地址绑定。自建中继只访问用户填写的 hbbs 和 hbbr。
 2. **等待** 监听或注册成功后开始 5 分钟倒计时。仅接收一个对端。更换连接码会使旧码失效并重置倒计时。接入后验证时间最多 60 秒，始终受原连接码截止时间约束。
@@ -57,7 +59,9 @@
 - H.264 路径将系统屏幕采集输出的原始画面直接送入 `OH_VideoEncoder_GetSurface` 提供的 Surface。优先选用 `OMX.kaihong.video_encoder.avc`，打开失败时尝试软件 AVC。零拷贝指原始画面路径。压缩码流仍需进入有界队列、序列化及按会话模式加密。
 - VP8 路径通过 [NativeImage 和 EGL](../ohos/entry/src/main/cpp/host/display_surface.h) 读取 RGBA，转为 I420 后交给 libvpx 软件编码。两条路径均使用系统采屏与用户授权，不混用数据回调和手工取帧。
 - 视频队列最多两帧，单帧上限 8 MiB。队列溢出或主控要求刷新时清空旧帧并请求关键帧，在下一关键帧前跳过依赖旧帧的画面。统计为编码后的视频负载，不含协议开销。
-- 会话向主控声明 Linux 键盘布局，按 X11 键位和 OpenHarmony 键码映射。键鼠须已发送首帧、本机主动申请且系统报告 `AUTHORIZED`。输入队列上限 128 件，连续移动合并。系统撤销、断开或队列溢出后释放按住的按钮和键，清空队列，回到只读。
+- 会话向主控声明 Linux 键盘布局，按 X11 键位和 OpenHarmony 键码映射。键鼠须已发送首帧、本机主动申请且系统报告 `AUTHORIZED`。授权和撤权消息与 `PeerInfo` 显示信息一起发送，静止画面也能切换光标。每次授权时通过 `CursorData` 发送一次固定的箭头形状，Windows RustDesk 在本地绘制，移动时无需等待坐标或视频回传。箭头不随远端控件改变形状。
+- 可控制时默认从采屏中隐藏开鸿指针。主控明确要求显示远程光标时，或系统无法隐藏光标时，视频中可能同时出现远端位置。只读时由画面显示开鸿指针。
+- 每轮采屏首次申请键鼠时启动一个输入线程。队列从空变为非空就唤醒该线程，采屏检查和编码器重建无需占用它。线程创建失败时回退到采屏监控线程。输入队列上限 128 件，只合并尚未取出、按键状态相同的相邻移动，保留最新坐标，不定时攒批。按下、松开、滚轮和键盘事件保持顺序。系统撤销、断开或队列溢出后释放按住的按钮和键，清空队列，回到只读。
 - 服务端下发的键鼠与剪贴板禁用策略优先。主控会话选项也能关闭这些功能。外部选项不能代替本机授权。对于不支持的控制消息，不调用系统命令或系统管理接口。
 - 仅收发文本剪贴板，保留一条待发送和一条最近收到的消息。接收支持普通文本和单帧 Zstandard 压缩文本，使用 [ruzstd 的窗口限制接口](https://docs.rs/ruzstd/0.9.1/ruzstd/decoding/struct.StreamingDecoder.html) 并限制输出长度。关闭交换或结束会话清除应用暂存内容。用户已经复制到系统剪贴板的内容由系统管理。通过验证后的会话对超过 128 KiB 控制帧上限的帧（例如 RustDesk 主控同步的截图图像剪贴板）只做丢弃排空，不按声明长度分配整帧缓冲，也不因此关闭连接；握手与登录阶段仍执行 128 KiB 严格上限。
 

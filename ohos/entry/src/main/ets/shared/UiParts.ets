@@ -237,6 +237,7 @@ export struct DeskField {
   @State private focused: boolean = false
   onEdit: (value: string) => void = (_value: string) => {}
   onDone: () => void = () => {}
+  interceptPaste?: (value: string) => boolean
 
   build() {
     Column({ space: Space.S }) {
@@ -253,6 +254,9 @@ export struct DeskField {
         .caretColor(TEAL).accessibilityText(this.label || this.hint)
         .onFocus(() => { this.focused = true })
         .onBlur(() => { this.focused = false })
+        .onPaste((text: string, event: PasteEvent) => {
+          if (this.interceptPaste?.(text)) { event.preventDefault?.() }
+        })
         .onChange((value: string) => { this.onEdit(value) })
         .onSubmit(() => { this.onDone() })
     }.width('100%').alignItems(HorizontalAlign.Start)

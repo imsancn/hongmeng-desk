@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'self' file:; script-src 'self' file:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>双端联动 · 开鸿无界文件互传原型</title>
+<link rel="stylesheet" href="file-pair.css">
+<script defer src="file-pair-model.js"></script>
+<script defer src="file-pair.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <div class="brand"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" alt="">开鸿无界<span>交互原型</span></div>
+    <nav class="segment" aria-label="连接用途">
+      <button data-action="mode" data-id="files">文件窗口</button>
+      <button data-action="mode" data-id="desktop">远控桌面</button>
+    </nav>
+    <div class="actions"><a href="file-transfer.html" target="_blank" rel="noopener">场景演练 ↗</a>
+      <button data-action="reset">重置</button></div>
+  </header>
+  <main>
+    <div class="head"><h1>双端联动</h1><div id="session"></div></div>
+    <div class="body">
+      <section id="task" aria-label="传输状态"></section>
+      <nav class="segment tabs" aria-label="模拟设备">
+        <button data-action="tab" data-id="c">主控端</button>
+        <button data-action="tab" data-id="h">机主端</button>
+      </nav>
+      <div class="devices">
+        <section class="device" id="c" aria-label="主控端"></section>
+        <section class="device" id="h" aria-label="机主端"></section>
+      </div>
+    </div>
+  </main>
+  <div class="below">
+    <details id="history">
+      <summary>查看演练记录</summary>
+      <ol id="events"></ol>
+      <p>只保留最近 16 步。按时间倒序排列，重置后清空。</p>
+    </details>
+    <label for="distort"><input type="checkbox" id="distort">模拟下次接收内容不一致</label>
+  </div>
+  <footer>仅使用页面内置样本。双端共享本页内存，不连接设备，不访问系统剪贴板或个人文件。刷新会清空本次演练。</footer>
+  <div id="announce" role="status" aria-live="polite"></div>
+</div>
+<dialog id="popup" aria-labelledby="title"></dialog>
+</body>
+</html>

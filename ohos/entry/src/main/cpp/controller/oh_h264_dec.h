@@ -4,6 +4,7 @@
 // and supports explicit software decoder selection / automatic HW->SW fallback.
 #pragma once
 #include "../shared/perf_obs.h"
+#include "decoder_startup.h"
 #include "surface_renderer.h"
 #include <dlfcn.h>
 #include <multimedia/player_framework/native_avbuffer.h>
@@ -24,6 +25,11 @@
 
 class OhH264Decoder {
   public:
+    // Both references live for the entire decoder thread, including callbacks
+    // that finish while close() drains the codec.
+    OhH264Decoder(const std::atomic<bool>& visible, std::atomic<uint64_t>& skipped)
+        : visible_(visible), bufferSkipped_(skipped) {}
+
     struct DecodedFrame {
         std::vector<uint8_t> data;
         int w = 0;
@@ -106,26 +112,19 @@ class OhH264Decoder {
         return false;
     }
 
-    bool needsSwFallback() const {
-        if (!opened_ || !hwActive_) {
-            return false;
-        }
-        if (lastError_.load() != 0) {
-            return true;
-        }
-        if (pushedCount_.load() >= 4 && decodedCount_.load() == 0 && firstPushSet_.load()) {
-            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now().time_since_epoch())
-                                   .count();
-            const int64_t elapsed = nowMs - firstPushMs_.load();
-            if (elapsed >= 800) {
-                return true;
-            }
-        }
-        return false;
+    hm_ctrl::StartupAction recoveryAction(bool preferSurface) {
+        if (!opened_ || eos_.load() || closing_.load())
+            return hm_ctrl::StartupAction::Wait;
+        if (hwActive_ && lastError_.load() != 0)
+            return hm_ctrl::StartupAction::UseSoftware;
+        const auto now = nowMs();
+        const bool visible = visible_.load(std::memory_order_relaxed);
+        if (refresh_.requestAnother(now, outputPts_.load(std::memory_order_relaxed), visible))
+            return hm_ctrl::StartupAction::RequestKey;
+        return startup_.check(now, hwActive_, preferSurface || surfaceMode_, decodedCount_.load() > 0, visible);
     }
 
-    bool push(const uint8_t* data, size_t len, bool key, int64_t ptsUs) {
+    bool push(const uint8_t* data, size_t len, bool key, int64_t ptsUs, bool afterRefresh) {
         if (!opened_ || !data || len == 0) {
             return false;
         }
@@ -192,12 +191,11 @@ class OhH264Decoder {
             ++ptsRingPos_;
         }
 #endif
-        if (!firstPushSet_.exchange(true)) {
-            const auto nowMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                   std::chrono::steady_clock::now().time_since_epoch())
-                                   .count();
-            firstPushMs_.store(nowMs);
-        }
+        const auto pushedAt = nowMs();
+        const bool starting = decodedCount_.load() == 0;
+        if (starting)
+            startup_.onPush(pushedAt, key);
+        refresh_.onPush(afterRefresh && !starting, ptsUs, pushedAt);
         pushedCount_.fetch_add(1);
         return true;
     }
@@ -272,6 +270,12 @@ class OhH264Decoder {
     }
 
   private:
+    static int64_t nowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
     struct CoreApi {
         OH_AVFormat* (*fmtCreate)() = nullptr;
         void (*fmtDestroy)(OH_AVFormat*) = nullptr;
@@ -452,8 +456,9 @@ class OhH264Decoder {
         surfaceRenderedCount_ = 0;
         surfaceSkippedCount_ = 0;
         surfaceErrorCount_ = 0;
-        firstPushSet_ = false;
-        firstPushMs_ = 0;
+        startup_ = {};
+        refresh_ = {};
+        outputPts_ = -1;
 
         OH_AVCodecCallback cb{&OhH264Decoder::onError, &OhH264Decoder::onStreamChanged,
                               &OhH264Decoder::onNeedInput, &OhH264Decoder::onNewOutput};
@@ -564,6 +569,26 @@ class OhH264Decoder {
         self->inCv_.notify_all();
     }
 
+    void recordDecoded(int64_t pts) {
+        outputPts_.store(pts, std::memory_order_relaxed);
+        decodedCount_.fetch_add(1);
+#if HMDESK_PERF_OBS
+        const auto outNow = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> pl(perfMtx_);
+        ++perf_.decoded;
+        for (auto& slot : ptsRing_) {
+            if (slot.valid && slot.ptsUs == pts) {
+                const auto dUs = std::chrono::duration_cast<std::chrono::microseconds>(outNow - slot.t);
+                perf_.decode_us.record(dUs.count());
+                slot.valid = false;
+                break;
+            }
+        }
+#else
+        (void)pts;
+#endif
+    }
+
     static void onNewOutput(OH_AVCodec* codec, uint32_t index, OH_AVBuffer* buffer, void* ud) {
         auto* self = static_cast<OhH264Decoder*>(ud);
         // Early branch for Surface direct render vs CPU Buffer mode.
@@ -579,29 +604,12 @@ class OhH264Decoder {
                 (self->surfaceErrorCount_.load() < kMaxSurfaceErrors);
             const auto decision = hm_ctrl::decideSurfaceOutput(
                 buffer != nullptr, attrOk, isEos, isCodecData, self->closing_.load(), staleGen,
-                activeSurface, /*skipOutput=*/false);
+                activeSurface, !self->visible_.load(std::memory_order_relaxed));
             if (decision.setEos) {
                 self->eos_.store(true);
             }
             if (decision.countDecoded) {
-                self->decodedCount_.fetch_add(1);
-#if HMDESK_PERF_OBS
-                {
-                    const auto outNow = std::chrono::steady_clock::now();
-                    std::lock_guard<std::mutex> pl(self->perfMtx_);
-                    ++self->perf_.decoded;
-                    for (auto& slot : self->ptsRing_) {
-                        if (slot.valid && slot.ptsUs == attr.pts) {
-                            const int64_t dUs =
-                                std::chrono::duration_cast<std::chrono::microseconds>(outNow - slot.t)
-                                    .count();
-                            self->perf_.decode_us.record(dUs);
-                            slot.valid = false;
-                            break;
-                        }
-                    }
-                }
-#endif
+                self->recordDecoded(attr.pts);
             }
             if (decision.countSkipped) {
                 self->surfaceSkippedCount_.fetch_add(1);
@@ -637,6 +645,14 @@ class OhH264Decoder {
                 const int32_t cap = self->core_.bufGetCap(buffer);
                 if (addr && attr.offset >= 0 && attr.offset <= cap &&
                     attr.size <= cap - attr.offset) {
+                    // Keep reference decoding and the hardware watchdog alive,
+                    // but don't allocate or copy an entire hidden YUV picture.
+                    if (!self->visible_.load(std::memory_order_relaxed)) {
+                        self->recordDecoded(attr.pts);
+                        self->bufferSkipped_.fetch_add(1);
+                        self->vdec_.freeOut(codec, index);
+                        return;
+                    }
                     DecodedFrame frame;
                     const int w = self->outW_.load() > 0 ? self->outW_.load() : self->configuredW_;
                     const int h = self->outH_.load() > 0 ? self->outH_.load() : self->configuredH_;
@@ -646,24 +662,7 @@ class OhH264Decoder {
                     frame.sliceH = self->outSliceH_.load() >= h ? self->outSliceH_.load() : h;
                     frame.fmt = self->outFmt_.load();
                     frame.data.assign(addr + attr.offset, addr + attr.offset + attr.size);
-                    self->decodedCount_.fetch_add(1);
-#if HMDESK_PERF_OBS
-                    {
-                        const auto outNow = std::chrono::steady_clock::now();
-                        std::lock_guard<std::mutex> pl(self->perfMtx_);
-                        ++self->perf_.decoded;
-                        for (auto& slot : self->ptsRing_) {
-                            if (slot.valid && slot.ptsUs == attr.pts) {
-                                const int64_t dUs = std::chrono::duration_cast<std::chrono::microseconds>(
-                                                        outNow - slot.t)
-                                                        .count();
-                                self->perf_.decode_us.record(dUs);
-                                slot.valid = false;
-                                break;
-                            }
-                        }
-                    }
-#endif
+                    self->recordDecoded(attr.pts);
                     {
                         std::lock_guard<std::mutex> lock(self->outMtx_);
                         if (self->outputs_.size() >= 3) {
@@ -684,6 +683,8 @@ class OhH264Decoder {
         self->vdec_.freeOut(codec, index);
     }
 
+    const std::atomic<bool>& visible_;
+    std::atomic<uint64_t>& bufferSkipped_;
     bool symbolsLoaded_ = false;
     CoreApi core_{};
     CapApi capApi_{};
@@ -708,8 +709,9 @@ class OhH264Decoder {
     std::atomic<uint64_t> surfaceRenderedCount_{0};
     std::atomic<uint64_t> surfaceSkippedCount_{0};
     std::atomic<uint64_t> surfaceErrorCount_{0};
-    std::atomic<bool> firstPushSet_{false};
-    std::atomic<int64_t> firstPushMs_{0};
+    hm_ctrl::DecoderStartup startup_;
+    hm_ctrl::RefreshCheck refresh_;
+    std::atomic<int64_t> outputPts_{-1};
     std::atomic<int> outW_{0}, outH_{0}, outStride_{0}, outSliceH_{0}, outFmt_{AV_PIXEL_FORMAT_NV12};
 
     std::mutex inMtx_;

@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { tr } from '../shared/Language'
+import { InviteCard, inviteCode } from '../shared/InviteCard'
+import { checkPin, currentInvite, dismissInvite, offerInvite, PinCheck } from '../shared/InviteInbox'
+import { InviteReview } from './InviteReview'
 import { common } from '@kit.AbilityKit'
+import { systemDateTime } from '@kit.BasicServicesKit'
+import { StreamMonitor } from './StreamMonitor'
+import { DisplayLoop, DisplayMode, SurfaceStartup } from './DisplayLoop'
+import { DEFAULT_TRANSPARENCY, StreamMeter, StreamReading } from './StreamMeter'
+import { MonitorTransparencySlider, saveMonitorSettings } from './MonitorSettings'
 import { window } from '@kit.ArkUI'
 import { ZoomMode, ContentRect, computeContentRect } from './Viewport'
 import { ClipboardSync, SyncMode, writeLocalText } from '../shared/ClipboardSync'
 import { image } from '@kit.ImageKit'
 import { controller as native, CtrlStatus } from 'libentry.so'
 import { AddressBook, formatControllerId, normalizeId, LinkMode as CtrlMethod, METHODS, OpenRequest, PeerBookmark, ServerProfile } from '../shared/DeskStore'
-import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason } from './CtrlModel'
+import { codecLabel, CtrlField, CtrlPhase, DECODERS, PHASES, reason, renderReason } from './CtrlModel'
 import { mapKeyCode, modifierMask, mouseButtonBit } from './InputMap'
 import { TEAL, SOFT, WARNING, WARNING_SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, CANVAS, CODE_CAPTION, BANNER_START, GOOD, FAIR, POOR, iconTint, CONTENT_WIDTH } from '../shared/Colors'
 import { LayoutState } from '../shared/LayoutState'
@@ -67,6 +75,11 @@ export struct ControllerPanel {
   @State private profile: ServerProfile = new ServerProfile()
   @State private editingServer: boolean = false
   @State private showOptions: boolean = false
+  @State private showImport: boolean = false
+  @StorageProp('pendingInvite') @Watch('inviteChanged') private pendingInvite: string = ''
+  @State private accepted: InviteCard = new InviteCard()
+  private expiryTimer: number = -1
+  @State private pinsReady: boolean = false
   @State private showSave: boolean = false
   @State private saving: boolean = false
   @State private peerId: string = ''
@@ -86,12 +99,14 @@ export struct ControllerPanel {
   @State private peerLabel: string = ''
   @State private tip: string = ''
   @State private error: boolean = false
-  @State private decFps: string = '—'
-  @State private submitFps: string = '—'
-  @State private rate: string = '—'
+  @State private reading: StreamReading = new StreamReading()
+  @StorageLink('streamMonitorVisible') private showMonitor: boolean = true
+  @State private monitorBottom: number = 0
+  @StorageProp('streamMonitorTransparency') private transparency: number = DEFAULT_TRANSPARENCY
   @State private frameMap: image.PixelMap | undefined = undefined
-  @State private renderPath: number = 0
+  @StorageProp('controllerRenderPath') private renderPath: number = 0
   @State private surfaceFailed: boolean = false
+  private surfaceStartup: SurfaceStartup = new SurfaceStartup()
   @State private zoom: ZoomMode = ZoomMode.Fit
   @State private barVisible: boolean = true
   @State private fullScreen: boolean = false
@@ -111,7 +126,6 @@ export struct ControllerPanel {
   @State private surfaceDrawY: number = 0
   @State private surfaceDrawW: number = 0
   @State private surfaceDrawH: number = 0
-  private readonly useFrameSnapshot: boolean = true
   private rawState: CtrlStatus = native.status()
   private frameBuf: ArrayBuffer | undefined = undefined
   private activeSurfaceId: string = ''
@@ -137,31 +151,28 @@ export struct ControllerPanel {
     this.syncInfo = info
   })
   private book: AddressBook | undefined
-  private timer: number = -1
+  @StorageProp('deskForeground') @Watch('visibilityChanged') private foreground: boolean = true
+  private loop: DisplayLoop = new DisplayLoop(() => { this.refresh() }, () => { this.presentFrame() })
+  @State private followsDisplay: boolean = false
   private frameGen: number = 0
   private lastSeq: number = 0
-  private lastSample: number = 0
-  private lastDec: number = 0
-  private lastUiSubmitted: number = 0
-  private uiSubmitted: number = 0
-  private lastBytes: number = 0
-  private rateGen: number = 0
+  private meter: StreamMeter = new StreamMeter()
   private pressedButtons: number = 0
-  private viewportW: number = 0
-  private viewportH: number = 0
+  @State private viewportW: number = 0
+  @State private viewportH: number = 0
   private textFocused: boolean = false
   private sessionFocused: boolean = false
   private generation: number = 0
   private scroll: Scroller = new Scroller()
 
   aboutToAppear(): void {
-    this.renderPath = this.rawState.requestedRenderPath
     if (this.unattended) { this.setMode(CtrlMethod.Lan) }
     try {
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
       this.book = new AddressBook(ctx)
-      this.servers = this.book.servers()
       this.bookmarks = this.book.bookmarks()
+      this.pinsReady = true
+      this.servers = this.book.servers()
       this.profile = new ServerProfile(this.request.server || this.servers[0])
       if (this.request.server) { this.setMode(CtrlMethod.Relay) }
       if (this.request.bookmark) { this.useBookmark(this.request.bookmark) }
@@ -173,13 +184,20 @@ export struct ControllerPanel {
 
   aboutToDisappear(): void {
     this.generation++
+    clearTimeout(this.expiryTimer)
     this.resetView()
-    clearInterval(this.timer)
+    this.loop.stop()
     this.sync.stop()
     this.password = ''
-    this.detachSurface(true)
+    this.detachSurface()
     this.releaseMap()
     native.disconnect()
+  }
+
+  private toggleMonitor(): void {
+    this.showMonitor = !this.showMonitor
+    saveMonitorSettings(this.getUIContext())
+    if (this.tool === SessionTool.None) { this.focusViewport() }
   }
 
   private notify(message: string, bad: boolean = false): void {
@@ -263,15 +281,13 @@ export struct ControllerPanel {
     }
   }
 
-  private detachSurface(clearNative: boolean): void {
+  private detachSurface(): void {
     this.activeSurfaceId = ''
     this.surfacePxW = 0
     this.surfacePxH = 0
     this.surfaceDrawW = 0
     this.surfaceDrawH = 0
-    if (clearNative) {
-      native.clearRenderSurface()
-    }
+    native.clearRenderSurface()
   }
 
   private handleSurfaceLoad(): void {
@@ -286,8 +302,7 @@ export struct ControllerPanel {
       }
     } catch {
       this.surfaceFailed = true
-      this.detachSurface(true)
-      native.refresh()
+      this.detachSurface()
     }
   }
 
@@ -313,8 +328,66 @@ export struct ControllerPanel {
 
   private handleSurfaceDestroyed(surfaceId: string): void {
     if (this.activeSurfaceId === surfaceId) {
-      this.detachSurface(true)
+      this.detachSurface()
     }
+  }
+
+  private inviteChanged(): void {
+    if (this.pendingInvite && !this.unattended && this.state.phase === CtrlPhase.Idle) {
+      // Another app cannot change the destination while the user enters a code.
+      if (this.accepted.expires) { dismissInvite(); return }
+      this.showImport = false
+      this.notify('')
+      this.scroll.scrollEdge(Edge.Top)
+    }
+  }
+
+  private importCard(value: string): void {
+    if (this.unattended || this.state.phase !== CtrlPhase.Idle) { return }
+    if (this.pendingInvite) { this.notify(tr('请先处理当前邀请卡。'), true); return }
+    if (!offerInvite(value.trim())) {
+      this.notify(tr('邀请卡无效或已过期，请检查两台设备的时间，或请机主重新发送。'), true)
+      return
+    }
+    this.notify('')
+  }
+
+  private useInvite(value: string): void {
+    if (this.unattended || this.state.phase !== CtrlPhase.Idle) { return }
+    const card = currentInvite(value)
+    if (!card) {
+      if (this.pendingInvite === value) { dismissInvite() }
+      this.notify(tr('邀请卡已失效或公钥不匹配，未更改连接信息。'), true)
+      return
+    }
+    if (this.saving || !this.pinsReady || checkPin(card, this.bookmarks) === PinCheck.Conflict) { return }
+    const item = new PeerBookmark()
+    item.name = tr('公钥直连邀请卡')
+    item.method = CtrlMethod.Pinned
+    item.address = card.address
+    item.peerId = card.peerId
+    item.publicKey = card.publicKey
+    dismissInvite()
+    this.useBookmark(item)
+    this.notify('')
+    this.accepted = card
+    this.expiryTimer = setTimeout(() => {
+      if (this.accepted.expires === card.expires && this.state.phase === CtrlPhase.Idle) { this.clearInvite(true) }
+    }, Math.max(1, card.expires - Date.now()))
+  }
+
+  private clearInvite(expired: boolean = false): void {
+    clearTimeout(this.expiryTimer)
+    this.expiryTimer = -1
+    this.accepted = new InviteCard()
+    this.password = ''
+    this.target = ''
+    this.peerId = ''
+    this.peerKey = ''
+    this.bookmarkName = ''
+    this.showSave = false
+    this.setMode(CtrlMethod.Relay, true)
+    if (expired) { this.notify(tr('邀请卡已过期，请让机主重新发送。'), true) }
   }
 
   private useBookmark(item: PeerBookmark): void {
@@ -329,7 +402,9 @@ export struct ControllerPanel {
     this.scroll.scrollEdge(Edge.Top)
     const epoch = this.generation
     setTimeout(() => {
-      if (epoch === this.generation && this.state.phase === CtrlPhase.Idle) {
+      // In the smallest PC windows the system keyboard can cover the entire
+      // invite. Let the user tap the code field there after reviewing it.
+      if (epoch === this.generation && this.state.phase === CtrlPhase.Idle && !(this.layout.tiny && this.accepted.expires)) {
         try { this.getUIContext().getFocusController().requestFocus('connection-code') }
         catch { return }
       }
@@ -353,6 +428,7 @@ export struct ControllerPanel {
   }
 
   private setMode(next: number, automatic: boolean = false): void {
+    this.showImport = false
     this.failedStep = -1
     this.automatic = automatic
     this.password = ''
@@ -443,7 +519,19 @@ export struct ControllerPanel {
   }
 
   private startConnect(): void {
-    if (this.state.phase !== CtrlPhase.Idle) { return }
+    if (this.state.phase !== CtrlPhase.Idle || (this.pendingInvite && !this.unattended)) { return }
+    const card = this.accepted
+    if (card.expires) {
+      if (Date.now() >= card.expires) { this.clearInvite(true); return }
+      if (!this.pinsReady || checkPin(card, this.bookmarks) === PinCheck.Conflict ||
+        this.method !== CtrlMethod.Pinned || this.target !== card.address ||
+        this.peerKey !== card.publicKey || this.peerId !== card.peerId) {
+        this.clearInvite()
+        this.notify(tr('邀请卡已失效或公钥不匹配，未更改连接信息。'), true)
+        return
+      }
+      if (!inviteCode(this.password)) { this.notify(tr('请输入机主提供的 6 位数字连接码。'), true); return }
+    }
     if (this.method === CtrlMethod.Lan && !this.confirmedLan) {
       this.notify(tr('请先确认位于可信的局域网内。'), true); return
     }
@@ -459,7 +547,8 @@ export struct ControllerPanel {
       return
     }
     this.failedStep = -1
-    const pw = this.unattended ? this.password.replace(/[\s-]/g, '') : this.password
+    const pw = card.expires ? inviteCode(this.password) :
+      (this.unattended ? this.password.replace(/[\s-]/g, '') : this.password)
     if (this.unattended && (!this.controllerId ||
       !/^[0-9]{6}$/.test(pw))) {
       this.notify(tr('无人值守需要本机主控 ID 和 6 位数字访问码。'), true)
@@ -474,15 +563,8 @@ export struct ControllerPanel {
     this.peerLabel = ''
     this.frameGen = 0
     this.lastSeq = 0
-    this.lastSample = 0
-    this.lastDec = 0
-    this.lastUiSubmitted = 0
-    this.uiSubmitted = 0
-    this.lastBytes = 0
-    this.rateGen = 0
-    this.decFps = '—'
-    this.submitFps = '—'
-    this.rate = '—'
+    this.meter.reset()
+    this.reading = new StreamReading()
     this.pressedButtons = 0
     this.lastMoveX = -1
     this.lastMoveY = -1
@@ -490,11 +572,11 @@ export struct ControllerPanel {
     this.lastUiSync = 0
     this.sessionFocused = false
     this.surfaceFailed = false
-    this.detachSurface(true)
+    this.surfaceStartup.reset()
+    this.detachSurface()
     this.releaseMap()
     this.notify('')
 
-    this.renderPath = native.status().requestedRenderPath
     native.setRenderPath(this.renderPath)
     const rc = native.connect(
       this.method, addr, relay, key, target.peerId, pw, this.unattended ? this.controllerId : '',
@@ -505,6 +587,7 @@ export struct ControllerPanel {
       return
     }
     this.password = ''
+    this.showImport = false
     this.confirmedLan = false
     this.showSave = false
     this.showOptions = false
@@ -512,15 +595,24 @@ export struct ControllerPanel {
     this.scroll.scrollEdge(Edge.Top)
     this.onSession(true)
     this.generation++
-    this.timer = setInterval(() => { this.refresh() }, 16)
+    native.setPreviewVisible(this.foreground)
+    this.refresh()
+  }
+
+  private visibilityChanged(): void {
+    if (this.foreground && this.state.phase === CtrlPhase.Idle && this.accepted.expires &&
+      this.accepted.expires <= Date.now()) { this.clearInvite(true) }
+    if (!this.loop.active()) { return }
+    if (!this.foreground) { this.releaseButtons() }
+    native.setPreviewVisible(this.foreground)
     this.refresh()
   }
 
   private stopSession(message: string, failed: boolean = false): void {
+    const usedInvite = this.accepted.expires > 0 && this.state.phase === CtrlPhase.Streaming
     this.generation++
     this.resetView()
-    clearInterval(this.timer)
-    this.timer = -1
+    this.loop.stop()
     this.pressedButtons = 0
     this.lastMoveX = -1
     this.lastMoveY = -1
@@ -536,22 +628,17 @@ export struct ControllerPanel {
     this.peerLabel = ''
     this.frameGen = 0
     this.lastSeq = 0
-    this.lastSample = 0
-    this.lastDec = 0
-    this.lastUiSubmitted = 0
-    this.uiSubmitted = 0
-    this.lastBytes = 0
-    this.rateGen = 0
-    this.decFps = '—'
-    this.submitFps = '—'
-    this.rate = '—'
+    this.meter.reset()
+    this.reading = new StreamReading()
     this.surfaceFailed = false
-    this.detachSurface(true)
+    this.detachSurface()
     this.releaseMap()
     native.disconnect()
     this.rawState = native.status()
     this.state = this.rawState
     this.onSession(false)
+    // A failed attempt still needs to respect the original card deadline.
+    if (usedInvite || (this.accepted.expires && this.accepted.expires <= Date.now())) { this.clearInvite() }
     this.notify(message, failed)
   }
 
@@ -567,7 +654,7 @@ export struct ControllerPanel {
     }
 
     const prev = this.state
-    const now = Date.now()
+    const now = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
     if ((next.phase !== CtrlPhase.Streaming || !this.clipEnabled || next.clipPerm !== 1 ||
       next.encrypted !== 1 || next.clipboard !== 1) && (this.syncMode !== SyncMode.Off || this.syncInfo)) {
       this.sync.stop()
@@ -594,29 +681,8 @@ export struct ControllerPanel {
         native.setOptions(this.readOnly, false)
       }
 
-      if (next.generation !== this.rateGen) {
-        this.rateGen = next.generation
-        this.lastSample = 0
-        this.lastDec = next.dec
-        this.lastUiSubmitted = next.uiSubmitted
-        this.lastBytes = next.bytes
-        this.decFps = '—'
-        this.submitFps = '—'
-        this.rate = '—'
-      }
-      if (this.lastSample && now - this.lastSample >= 1000) {
-        const elapsed = now - this.lastSample
-        this.decFps = ((next.dec - this.lastDec) * 1000 / elapsed).toFixed(1)
-        this.submitFps = ((next.uiSubmitted - this.lastUiSubmitted) * 1000 / elapsed).toFixed(1)
-        this.rate = ((next.bytes - this.lastBytes) * 8 / elapsed / 1000).toFixed(2)
-        this.lastSample = 0
-      }
-      if (!this.lastSample) {
-        this.lastSample = now
-        this.lastDec = next.dec
-        this.lastUiSubmitted = next.uiSubmitted
-        this.lastBytes = next.bytes
-      }
+      const sample = this.meter.read(now, next)
+      if (sample !== undefined) { this.reading = sample }
     }
 
     const uiChanged =
@@ -646,83 +712,60 @@ export struct ControllerPanel {
       this.updateSurfaceLayout()
     }
 
-    if (this.shouldUseSurface() && (next.renderFallback !== 0 || (prev.renderPath === 1 && next.renderPath === 0))) {
+    const waiting = this.foreground && next.phase === CtrlPhase.Streaming && this.shouldUseSurface() &&
+      next.renderPath !== 1
+    const timedOut = this.surfaceStartup.timedOut(waiting, now)
+    if (this.shouldUseSurface() && (next.renderFallback !== 0 || timedOut)) {
       this.surfaceFailed = true
-      this.detachSurface(false)
+      this.detachSurface()
+    }
+
+    // While XComponent is mounting a hidden PixelMap can't be seen or
+    // counted as presented. Start its display clock only on real fallback.
+    const surface = this.shouldUseSurface()
+    if (surface && this.frameMap !== undefined) { this.releaseMap() }
+    const mode = !this.foreground ? DisplayMode.Hidden :
+      (next.phase !== CtrlPhase.Streaming ? DisplayMode.Connecting : (surface ? DisplayMode.Surface : DisplayMode.Frames))
+    this.loop.update(mode, this.getUIContext())
+    if (this.followsDisplay !== this.loop.followsDisplay()) { this.followsDisplay = this.loop.followsDisplay() }
+  }
+
+  private presentFrame(): void {
+    const snap = native.readFrameSnapshot(this.frameGen, this.lastSeq, this.frameBuf)
+    if (!snap || snap.previewW <= 0 || snap.previewH <= 0) { return }
+    // A decoder can reconfigure between two status samples. Keep geometry,
+    // input mapping, and the active rendering path in step with this picture.
+    if (snap.generation !== this.rawState.generation || snap.width !== this.rawState.width ||
+      snap.height !== this.rawState.height) {
+      this.refresh()
+      if (this.rawState.phase !== CtrlPhase.Streaming || this.rawState.generation !== snap.generation ||
+        this.rawState.width !== snap.width || this.rawState.height !== snap.height ||
+        this.shouldUseSurface()) { return }
+    }
+    if (snap.generation !== this.frameGen) {
+      this.lastSeq = 0
+      this.frameGen = snap.generation
       this.releaseMap()
     }
-
-    // Never consume the same decoded output on both Surface and PixelMap paths.
-    if (this.shouldUseSurface() && next.renderPath === 1) {
-      if (this.frameMap !== undefined) {
-        this.releaseMap()
-      }
-      return
-    }
-
-    if (this.useFrameSnapshot) {
-      const snap = native.readFrameSnapshot(this.frameGen, this.lastSeq, this.frameBuf)
-      if (snap !== undefined) {
-        if (snap.generation !== this.frameGen) {
-          this.lastSeq = 0
-          this.frameGen = snap.generation
-          this.frameBuf = undefined
-          this.lastSample = 0
-          this.decFps = '—'
-          this.submitFps = '—'
-          this.rate = '—'
-          this.releaseMap()
-        }
-        if (snap.seq > this.lastSeq && snap.previewW > 0 && snap.previewH > 0) {
-          try {
-            const map = image.createPixelMapSync(snap.rgba, {
-              size: { width: snap.previewW, height: snap.previewH },
-              srcPixelFormat: image.PixelMapFormat.RGBA_8888,
-              pixelFormat: image.PixelMapFormat.RGBA_8888,
-              editable: false
-            })
-            const old = this.frameMap
-            this.frameMap = map
-            this.frameBuf = snap.rgba
-            this.lastSeq = snap.seq
-            this.uiSubmitted++
-            native.reportUiSubmit(true)
-            if (old !== undefined) {
-              old.release().catch(() => {})
-            }
-          } catch {
-            // Do NOT advance lastSeq on conversion failure.
-            this.frameBuf = undefined
-            native.reportUiSubmit(false)
-            this.notify(tr('解码画面转换失败。'), true)
-          }
-        }
-      }
-    } else if (next.frameSeq > this.lastSeq && next.previewW > 0 && next.previewH > 0) {
-      const buf = native.readFrame(this.frameBuf)
-      if (buf !== undefined) {
-        try {
-          const map = image.createPixelMapSync(buf, {
-            size: { width: next.previewW, height: next.previewH },
-            srcPixelFormat: image.PixelMapFormat.RGBA_8888,
-            pixelFormat: image.PixelMapFormat.RGBA_8888,
-            editable: false
-          })
-          const old = this.frameMap
-          this.frameMap = map
-          this.frameBuf = buf
-          this.lastSeq = next.frameSeq
-          this.uiSubmitted++
-          native.reportUiSubmit(true)
-          if (old !== undefined) {
-            old.release().catch(() => {})
-          }
-        } catch {
-          this.frameBuf = undefined
-          native.reportUiSubmit(false)
-          this.notify(tr('解码画面转换失败。'), true)
-        }
-      }
+    if (snap.seq <= this.lastSeq) { return }
+    try {
+      const map = image.createPixelMapSync(snap.rgba, {
+        size: { width: snap.previewW, height: snap.previewH },
+        srcPixelFormat: image.PixelMapFormat.RGBA_8888,
+        pixelFormat: image.PixelMapFormat.RGBA_8888,
+        editable: false
+      })
+      const old = this.frameMap
+      this.frameMap = map
+      this.frameBuf = snap.rgba
+      this.lastSeq = snap.seq
+      native.reportUiSubmit(true)
+      if (old !== undefined) { old.release().catch(() => {}) }
+    } catch {
+      // Keep lastSeq unchanged so the same snapshot can be retried.
+      this.frameBuf = undefined
+      native.reportUiSubmit(false)
+      this.notify(tr('解码画面转换失败。'), true)
     }
   }
 
@@ -736,6 +779,23 @@ export struct ControllerPanel {
         if (!this.textFocused) { this.focusViewport() }
       }, 3000)
     }
+  }
+
+  private updateMonitorInset(): void {
+    if (!this.fullScreen || !this.windowRef) {
+      this.monitorBottom = 0
+      return
+    }
+    // The desktop dock can overlay a fullscreen window even when the OS reports no inset.
+    let bottom = 48
+    try {
+      const system = this.windowRef.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM)
+      const navigation = this.windowRef.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR)
+      bottom = Math.max(bottom, this.getUIContext().px2vp(Math.max(system.bottomRect.height, navigation.bottomRect.height)))
+    } catch {
+      // Older desktop implementations may omit the navigation indicator.
+    }
+    this.monitorBottom = bottom
   }
 
   private async toggleFullScreen(): Promise<void> {
@@ -754,6 +814,7 @@ export struct ControllerPanel {
       }
       this.windowRef = next ? win : undefined
       this.fullScreen = next
+      this.updateMonitorInset()
       this.tool = SessionTool.None
       this.barHovered = false
       this.qualityTip = false
@@ -780,6 +841,7 @@ export struct ControllerPanel {
       this.windowRef = undefined
     }
     this.fullScreen = false
+    this.monitorBottom = 0
   }
 
   private focusViewport(): void {
@@ -1037,6 +1099,11 @@ export struct ControllerPanel {
           Column() {
             DeskField({ label: tr('对方设备'), value: this.target, limit: 32, dense: this.layout.tiny,
               hint: this.automatic ? tr('设备 ID 或 IP 地址') : (this.method === CtrlMethod.Relay ? tr('目标设备 ID') : tr('IP 地址或 IP:端口')),
+              interceptPaste: (v: string): boolean => {
+                if (this.unattended || !v.trim().startsWith('OHDesk/')) { return false }
+                this.importCard(v)
+                return true
+              },
               onEdit: (v: string) => {
                 // Recreating the form after a call can echo its initial text.
                 if (v !== this.target) { this.selectTarget(v) }
@@ -1060,9 +1127,13 @@ export struct ControllerPanel {
       LanConfirmation({ accepted: $confirmedLan, dense: this.layout.tiny })
     } else if (this.method === CtrlMethod.Pinned) {
       DeskField({ label: tr('目标设备 ID'), value: this.peerId, hint: tr('对方显示的设备 ID'), limit: 32,
-        onEdit: (v: string) => { this.peerId = v } })
+        onEdit: (v: string) => {
+          if (v !== this.peerId) { this.password = ''; this.peerId = v }
+        } })
       DeskField({ label: tr('设备公钥'), value: this.peerKey, hint: tr('对方设备的 Ed25519 公钥'), limit: 64,
-        onEdit: (v: string) => { this.peerKey = v } })
+        onEdit: (v: string) => {
+          if (v !== this.peerKey) { this.password = ''; this.peerKey = v }
+        } })
     } else if (this.target.trim() || !this.automatic || this.showOptions || this.editingServer) {
       ServerSettings({ profile: $profile, profiles: $servers, expanded: $editingServer, book: this.book,
         onSelect: () => { this.password = ''; this.notify('') } })
@@ -1138,10 +1209,23 @@ export struct ControllerPanel {
       else { this.homeHeader() }
       Column({ space: this.layout.tiny ? 6 : (this.layout.short ? 8 : 16) }) {
         Row({ space: 8 }) {
-          Text(tr('控制远端')).fontSize(this.layout.tiny ? 17 : 22).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
+          Text(tr('控制远端')).minFontSize(14).maxFontSize(this.layout.tiny ? 17 : 22).maxLines(1)
+            .fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
+          if (!this.unattended && !this.pendingInvite) {
+            TextAction({ label: tr('邀请卡'), selected: this.showImport, color: this.showImport ? TEAL : BODY,
+              icon: $r('app.media.ic_nav_share'), onPress: () => { this.showImport = !this.showImport } })
+          }
           TextAction({ label: this.showOptions ? tr('收起设置') : tr('连接设置'), color: this.showOptions ? TEAL : BODY,
             icon: $r('app.media.ic_diagnostics'), onPress: () => { this.showOptions = !this.showOptions } })
         }.width('100%')
+        if (this.showImport && !this.unattended && !this.pendingInvite) {
+          Row({ space: 10 }) {
+            Text(tr('粘贴机主复制的邀请卡，也可在「对方设备」按 Ctrl+V。'))
+              .fontSize(14).lineHeight(20).fontColor(BODY).layoutWeight(1)
+            PasteTextButton({ onPaste: (value: string) => { this.importCard(value) },
+              onError: (message: string) => { this.notify(message, true) } })
+          }.width('100%').padding(12).backgroundColor(WASH).borderRadius(10)
+        }
         if (this.showOptions) { this.ConnectionOptions() }
         this.Credentials()
         if (this.unattended && this.startReadOnly) {
@@ -1156,6 +1240,27 @@ export struct ControllerPanel {
       }.width('100%').alignItems(HorizontalAlign.Start)
       if (this.bookmarks.length > 0) { this.Favorites() }
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  InviteSetup() {
+    Column({ space: this.layout.tiny ? 6 : 16 }) {
+      if (!this.layout.short) {
+        StepFlow({ labels: [tr('核对设备'), tr('输入连接码'), tr('等待对方同意')], current: this.accepted.expires ? 1 : 0 })
+      }
+      InviteReview({ value: this.pendingInvite, accepted: this.accepted, bookmarks: this.bookmarks,
+        pinsReady: this.pinsReady && (!this.saving || this.accepted.expires > 0),
+        onUse: (value: string) => { this.useInvite(value) },
+        onCancel: () => { this.clearInvite() } })
+      if (this.accepted.expires) {
+        DeskField({ fieldId: 'connection-code', label: tr('连接码'), value: this.password,
+          dense: this.layout.tiny, kind: InputType.Password, hint: tr('请输入机主提供的 6 位数字连接码。'),
+          onEdit: (v: string) => { this.password = v }, onDone: () => { this.startConnect() } })
+        if (this.showSave) { this.SaveDevice() }
+        if (this.tip) { Notice({ text: this.tip, error: this.error }) }
+        this.Actions()
+      }
+    }.width('100%').constraintSize({ maxWidth: 620 }).alignItems(HorizontalAlign.Start)
   }
 
   private connectionSteps(): string[] {
@@ -1211,7 +1316,7 @@ export struct ControllerPanel {
     this.notify('')
     if (this.tool === SessionTool.Details) {
       this.state = this.rawState
-      this.lastUiSync = Date.now()
+      this.lastUiSync = systemDateTime.getUptime(systemDateTime.TimeType.STARTUP)
     } else if (this.tool === SessionTool.None) {
       this.focusViewport()
     }
@@ -1230,6 +1335,8 @@ export struct ControllerPanel {
         selected: this.tool === SessionTool.Keyboard, onPress: () => { this.toggleTool(SessionTool.Keyboard) } })
       TextAction({ label: this.fullScreen ? tr('退出全屏') : tr('全屏'), color: BODY,
         onPress: () => { this.toggleFullScreen() } })
+      TextAction({ label: this.showMonitor ? tr('隐藏监控') : tr('显示监控'),
+        color: this.showMonitor ? TEAL : BODY, selected: this.showMonitor, onPress: () => { this.toggleMonitor() } })
       TextAction({ label: tr('详情'), icon: $r('app.media.ic_diagnostics'), color: BODY,
         selected: this.tool === SessionTool.Details, onPress: () => { this.toggleTool(SessionTool.Details) } })
     }
@@ -1244,7 +1351,7 @@ export struct ControllerPanel {
         Text(this.state.encrypted === 1 ? tr('已加密') : tr('未加密')).fontSize(13)
           .fontColor(this.state.encrypted === 1 ? TEAL : WARNING)
         Text(this.controlBadge()).fontSize(13).fontWeight(FontWeight.Medium).fontColor(BODY)
-        if (!this.layout.compact) {
+        if (this.viewportW >= 1000) {
           Text(this.peerLabel || this.target).fontSize(14).fontColor(MUTED)
             .maxLines(1).layoutWeight(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           this.SessionActions()
@@ -1256,10 +1363,10 @@ export struct ControllerPanel {
           .accessibilityText(tr('连接质量'))
           .onHover((hover: boolean) => { this.qualityTip = hover })
           .bindPopup(this.qualityTip, { message: (this.state.rttMs < 0 ? tr('等待探测') : this.state.rttMs + ' ms') +
-            ' · ' + this.submitFps + ' FPS · ' + this.rate + ' Mbps', placement: Placement.Bottom })
+            ' · ' + this.reading.submitFps + ' FPS · ' + this.reading.mbps + ' Mbps', placement: Placement.Bottom })
         ConfirmButton({ label: tr('断开'), onConfirm: () => { this.stopSession(tr('已断开连接。')) } })
       }.width('100%')
-      if (this.layout.compact) {
+      if (this.viewportW < 1000) {
         Scroll() {
           this.SessionActions()
         }.width('100%').align(Alignment.Start).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto)
@@ -1336,6 +1443,7 @@ export struct ControllerPanel {
         Text(tr('连接详情')).fontSize(15).fontWeight(FontWeight.Medium).fontColor(INK).layoutWeight(1)
         TextAction({ label: tr('刷新画面'), icon: $r('app.media.ic_refresh'), onPress: () => { native.refresh() } })
       }.width('100%')
+      MonitorTransparencySlider()
       ChoiceBar({ labels: [tr('适应窗口'), tr('原始 1:1'), tr('填充')], selected: this.zoom,
         onSelect: (index: number) => { this.applyZoom(index) } })
       if (this.zoom === ZoomMode.Original) {
@@ -1347,10 +1455,13 @@ export struct ControllerPanel {
       DetailRow({ label: tr('当前解码器'), value: codecLabel(this.state.codec, this.state.decoder), compact: true })
       DetailRow({ label: tr('渲染路径'), value: this.state.renderPath === 1 ?
         (this.state.lowLatency === 1 ? tr('Surface 直渲染 · 低延迟') : tr('Surface 直渲染')) :
-        (this.state.requestedRenderPath === 1 ?
-          tr('PixelMap（回退 #') + this.state.renderFallback + tr('）') : 'PixelMap'), compact: true })
-      DetailRow({ label: tr('解码帧率 / 提交帧率'), value: this.decFps + ' / ' + this.submitFps + ' fps', compact: true })
-      DetailRow({ label: tr('视频码率'), value: this.rate + ' Mbps', compact: true })
+        (this.shouldUseSurface() ? tr('正在准备直渲染') :
+          'PixelMap · ' + (this.followsDisplay ? 'DisplaySync' : tr('定时刷新'))), compact: true })
+      if (this.state.requestedRenderPath === 1 && this.state.renderPath !== 1 && !this.shouldUseSurface()) {
+        DetailRow({ label: tr('兼容模式原因'), value: renderReason(this.state.renderFallback), compact: true })
+      }
+      DetailRow({ label: tr('解码帧率 / 提交帧率'), value: this.reading.decFps + ' / ' + this.reading.submitFps + ' fps', compact: true })
+      DetailRow({ label: tr('视频码率'), value: this.reading.mbps + ' Mbps', compact: true })
       DetailRow({ label: tr('网络往返时延'), value: this.state.rttMs >= 0 ? this.state.rttMs + ' ms' : tr('等待探测'), compact: true })
       DetailRow({ label: tr('收帧 / 解码 / 提交 / 丢弃'), value: this.state.rx + ' / ' + this.state.dec + ' / ' + this.state.uiSubmitted + ' / ' + this.state.dropped, compact: true })
       DetailRow({ label: tr('解码错误 / 已发输入'), value: this.state.decError + ' / ' + this.state.tx, compact: true })
@@ -1411,11 +1522,29 @@ export struct ControllerPanel {
       .onAreaChange((_old: Area, area: Area) => {
         this.viewportW = Number(area.width)
         this.viewportH = Number(area.height)
+        this.updateMonitorInset()
         this.updateSurfaceLayout()
       })
       .onMouse((ev: MouseEvent) => { this.handleMouse(ev) })
       .onHover((hover: boolean) => { if (!hover) { this.panning = false } })
       .onAxisEvent((ev: AxisEvent) => { this.handleAxis(ev) })
+      // The HUD is a sibling of the video, independent of zoom, panning and toolbar visibility.
+      if (this.showMonitor) {
+        Stack({ alignContent: Alignment.BottomEnd }) {
+          StreamMonitor({
+            reading: this.reading, transparency: this.transparency,
+            compact: this.viewportH - this.monitorBottom < 280 || this.viewportW < 360,
+            transport: 'TCP · ' + (this.state.relay === 1 ? tr('自建中继') :
+              (this.method === CtrlMethod.Lan ? 'LAN' : tr('公钥直连'))),
+            resolution: this.state.streamW > 0 && this.state.streamH > 0 ?
+              this.state.streamW + '×' + this.state.streamH :
+              (this.state.width > 0 && this.state.height > 0 ? this.state.width + '×' + this.state.height : '—'),
+            rttMs: this.state.rttMs
+          })
+        }.width('100%').height('100%').clip(true)
+          .padding({ right: this.tool !== SessionTool.None && this.viewportW >= 540 ? 360 : 0, bottom: this.monitorBottom })
+          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS).focusable(false)
+      }
       if (this.barVisible) {
         Column() {
           this.StreamBar()
@@ -1453,8 +1582,9 @@ export struct ControllerPanel {
       } else {
         Scroll(this.scroll) {
           Column() {
-            if (this.state.phase === CtrlPhase.Idle) { this.Setup() }
-            else { this.ConnectingCard() }
+            if (this.state.phase !== CtrlPhase.Idle) { this.ConnectingCard() }
+            else if (!this.unattended && (this.pendingInvite || this.accepted.expires)) { this.InviteSetup() }
+            else { this.Setup() }
           }.width('100%').constraintSize({ maxWidth: this.unattended ? 700 : CONTENT_WIDTH })
             .padding({ left: this.layout.short || !(!this.layout.narrow || this.layout.short) ? 16 : 32, right: this.layout.short || !(!this.layout.narrow || this.layout.short) ? 16 : 32,
               top: this.layout.tiny ? 6 : (this.layout.short ? 12 : 32), bottom: this.layout.tiny ? 6 : (this.layout.short ? 8 : 28) })

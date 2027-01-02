@@ -10,18 +10,6 @@ export const ENCODERS: string[] = ['自动', '软件 H.264', '仅 VP8']
 export const PHASES: string[] = ['未开启', '正在准备', '等待连接', '验证连接码', '待你确认', '等待采屏', '共享中',
   '已结束', '连接失败', '屏幕权限', '采屏授权', '待本机开启', '重连等待']
 
-export function timeLeft(seconds: number): string {
-  if (seconds === -1) { return tr('永久有效') }
-  if (seconds >= 86400) {
-    return Math.floor(seconds / 86400).toString() + tr(' 天 ') + timeLeft(seconds % 86400)
-  }
-  const min = Math.floor(seconds / 60)
-  const sec = seconds % 60
-  const m = min % 60
-  return (min >= 60 ? Math.floor(min / 60).toString() + ':' : '') +
-    (m < 10 ? '0' : '') + m.toString() + ':' + (sec < 10 ? '0' : '') + sec.toString()
-}
-
 export function reason(code: number): string {
   const messages: string[] = [
     '本次邀请已结束，连接码已失效。',

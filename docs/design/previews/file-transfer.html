@@ -1,0 +1,1253 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>文件互传 · OHDesk 交互原型</title>
+<style>
+:root{
+  --ink:#152e35;--body:#364f58;--dim:#59717a;--teal:#00796d;--soft:#dbf4ee;
+  --line:#dfe7ea;--paper:#fff;--wash:#f5f8f9;--danger:#b52f40;--warn:#8e4213;
+  font:14px/1.55 "HarmonyOS Sans SC","Microsoft YaHei UI","Segoe UI",sans-serif;
+  color:var(--ink);background:#edf3f5
+}
+*{box-sizing:border-box}
+body,h1,h2,h3,p{margin:0}
+button,input{font:inherit;color:inherit}
+button{
+  cursor:pointer;background:var(--paper);border:1px solid var(--line);border-radius:9px;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-height:36px;padding:6px 13px;white-space:nowrap;font-weight:550
+}
+button:enabled:hover{filter:brightness(.96);box-shadow:0 1px 3px #152e3514}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #239fce;outline-offset:2px}
+.solid{color:white;background:var(--teal);border-color:var(--teal)}
+.danger{color:var(--danger);border-color:#ebcdd1}
+.link{background:transparent;border:0;color:var(--teal);padding:4px 8px}
+svg{width:18px;height:18px;flex:none;vertical-align:middle;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+img{width:34px;height:34px;border-radius:10px}
+h1{font-size:20px;line-height:1.35}
+h2{font-size:17px}
+h3{font-size:15px}
+small,.dim{font-size:13px;color:var(--dim)}
+.wrap{max-width:1160px;margin:auto;padding:22px 26px 36px}
+.flex,.row,.bar,.head,.foot,.path,.item,.banner,.device{display:flex;align-items:center;gap:10px}
+.row,.bar,.head,.foot,.banner{justify-content:space-between}
+.grow{flex:1;min-width:0}
+.bar{margin:0 0 18px;color:var(--body);flex-wrap:wrap}
+.brand{font-size:17px;font-weight:bold;letter-spacing:.4px}
+.tag{display:inline-flex;gap:5px;align-items:center;border-radius:6px;padding:3px 8px;font-size:12px;font-weight:600;background:#dfe9ed;color:var(--body)}
+.segment{display:flex;gap:2px;padding:4px;border-radius:11px;background:#dfe9ed}
+.segment button{border:0;background:transparent;padding:4px 15px;min-height:32px;border-radius:8px;color:var(--dim)}
+.segment .on{background:white;box-shadow:0 1px 4px #152e3514;color:var(--teal)}
+.pair-link{display:flex;align-items:center;justify-content:center;padding:4px 11px;min-height:32px;
+  color:var(--teal);font-weight:600;text-decoration:none;font-size:14px;white-space:nowrap;border-radius:8px}
+.pair-link:hover{background:var(--paper)}
+.frame{background:var(--paper);border:1px solid #d8e2e7;border-radius:20px;box-shadow:0 12px 32px #17343c09}
+.head{padding:18px 24px;border-bottom:1px solid var(--line);border-radius:20px 20px 0 0;position:sticky;top:0;z-index:2;background:white}
+.shield{color:var(--teal);font-size:13px;display:inline-flex;align-items:center;gap:5px}
+.shield svg{width:16px}
+.device{margin-left:6px;padding-left:17px;border-left:1px solid var(--line);gap:8px}
+.device svg{color:var(--teal);width:23px;height:23px}
+.body{padding:22px 24px 24px}
+.banner{padding:12px 16px;background:linear-gradient(109deg,#effaf7,#dcf6ef);border-radius:12px;color:#255c56;margin-bottom:18px}
+.banner svg{color:var(--teal);width:20px;height:20px}
+.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.pane,.task,.inbox{border-radius:14px;border:1px solid var(--line);overflow:hidden}
+.pane{min-height:302px}
+.pane>.row,.inbox>.row{padding:14px 16px}
+.pane>.row{min-height:66px}
+.pane h2 svg,.inbox h2 svg{color:var(--teal);margin-right:8px;width:20px;height:20px}
+.path{background:var(--wash);padding:8px 17px;min-height:40px;color:var(--dim);font-size:13px;border-block:1px solid var(--line);overflow-wrap:anywhere}
+.path button{min-height:24px;padding:0}
+.item{padding:12px 16px;gap:12px;min-height:65px}
+.item+.item{border-top:1px solid #eef2f4}
+.item strong{display:flex;white-space:nowrap;overflow:hidden;font-size:14px;font-weight:550}
+.item .stem,.item .suffix{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.item .suffix{flex-shrink:0;max-width:50%}
+.item.chosen strong,.item.chosen .stem,.item.chosen .suffix{display:inline;overflow-wrap:anywhere;white-space:normal}
+.item.chosen strong{display:block}
+.item small{display:block;margin-top:1px;font-size:12px}
+.item .link{font-size:13px}
+.doc{display:grid;place-items:center;flex:none;border-radius:10px;width:38px;height:40px;color:#2465af;background:#eef5ff;font-size:10px;font-weight:750}
+.doc svg{width:23px;height:23px}
+.pdf{background:#fff0ed;color:#bd4b36}
+.zip,.folder{background:#fff5df;color:#a76500}
+.xlsx{color:#147864;background:#e3f7ef}
+.png{color:#6951b8;background:#f2efff}
+.empty{padding:32px 16px;color:var(--dim);text-align:center}
+.task,.inbox{margin-top:18px}
+.task{background:#f7fafb;border-color:#e0eaed;padding:17px 18px}
+.task .label{display:flex;align-items:center;gap:8px;font-size:15px}
+.task svg{color:var(--teal)}
+.task p{margin-top:5px;overflow-wrap:anywhere}
+.task .row{align-items:flex-start}
+.task .foot{font-size:13px;margin-top:9px;color:var(--dim)}
+progress{display:block;appearance:none;width:100%;height:7px;margin-top:10px;border:0;border-radius:12px;overflow:hidden;color:var(--teal)}
+progress::-webkit-progress-bar{background:#dce8eb}
+progress::-webkit-progress-value{background:var(--teal)}
+progress::-moz-progress-bar{background:var(--teal)}
+.inbox>.row{background:var(--wash);border-bottom:1px solid var(--line)}
+.inbox .item .flex{gap:4px}
+.foot{color:var(--dim);margin-top:16px;font-size:12px}
+.mobile-tabs{display:none}
+.clipboard-status{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.clipboard-status .banner{margin:0;flex:1;min-width:min(100%,320px);overflow-wrap:anywhere}
+kbd{font:600 12px/1.6 "Segoe UI",sans-serif;background:#fff;border:1px solid #badcd6;border-bottom-width:2px;border-radius:5px;padding:1px 5px;white-space:nowrap}
+.file-pick{padding:0;border:0;min-width:0;flex:1;text-align:left;justify-content:flex-start;white-space:normal;background:transparent;gap:10px}
+.file-pick small{font-weight:400}
+.file-pick:disabled{opacity:1;color:var(--body)}
+.file-pick:enabled:hover{box-shadow:none;filter:none;color:var(--teal)}
+.file-pick:focus-visible{outline-offset:1px}
+.pane[data-side]{cursor:default;transition:border-color .1s}
+.pane[data-side].target{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
+.item.chosen{background:#eaf8f4;box-shadow:inset 3px 0 var(--teal)}
+.copy-btn{padding-inline:6px;min-width:34px}
+.pane>.row{gap:6px;flex-wrap:wrap}
+.pane>.row>.flex{gap:6px}
+.paste-btn{min-height:32px;padding:5px 10px;font-size:13px}
+.paste-btn:enabled{color:var(--teal);background:var(--soft);border-color:#aadcd1}
+.desktop .columns{grid-template-columns:minmax(0,0.82fr) minmax(0,1.18fr)}
+.desktop .pane{min-height:338px}
+.desktop .screen{padding:0 15px 15px;background:linear-gradient(133deg,#15394a,#135260 69%,#267664);border:2px solid transparent}
+.desktop .screen.target{border-color:#72ecd5;box-shadow:0 0 0 1px #188b7c}
+.screen-bar{min-height:43px;padding:8px 1px;color:#f2fffd;display:flex;align-items:center;justify-content:space-between;font-size:13px;gap:6px}
+.screen-bar .dot{color:#8ef4c8}
+.window{background:white;border-radius:10px;overflow:hidden}
+.window>.row{padding:10px 14px;flex-wrap:wrap}
+.window .item{min-height:58px;padding-block:9px}
+.window h2{font-size:15px}
+.window .row .flex{gap:6px}
+.window .path{padding:7px 14px}
+.switch[aria-pressed=true]{color:var(--teal);background:#f0fbf7;border-color:#bfe4da}
+.hint-off{background:#fff3df;color:#7c4219}
+.hint-off svg{color:inherit}
+.desktop .inbox{margin-top:12px}
+.desktop .screen .path{background:#f0f5f9}
+.item .link svg{width:16px;height:16px}
+.approval{max-width:552px;margin:30px auto;padding:12px 22px;text-align:center}
+.approval h2{font-size:22px;margin:15px 0 7px}
+.approval .icon{margin:auto;display:grid;place-items:center;background:var(--soft);color:var(--teal);border-radius:20px;width:64px;height:64px}
+.approval .icon svg{width:32px;height:32px}
+.approval .item{border-radius:12px;background:var(--wash);text-align:left;margin-top:20px}
+.actions{display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:22px}
+.approval .actions{justify-content:center}
+dialog{border:none;border-radius:17px;width:min(440px,calc(100% - 36px));padding:24px;color:var(--ink);box-shadow:0 20px 70px #0f28383b;max-height:calc(100dvh - 32px)}
+dialog::backdrop{background:#142f3866}
+dialog h2{font-size:19px;margin-bottom:12px}
+dialog p{color:var(--body);white-space:pre-line;overflow-wrap:anywhere}
+dialog .item{margin-block:12px;background:var(--wash);border-radius:11px}
+dialog input{border:1px solid #bacdd1;border-radius:8px;width:100%;padding:9px 11px;margin-top:10px}
+dialog .error{color:var(--danger);font-size:13px;margin-top:6px}
+.options{display:grid;gap:8px;margin:12px 0}
+.options button{justify-content:flex-start;white-space:normal;text-align:left}
+.demo-nav,.demo-tools,.task-controls{display:flex;align-items:center;gap:8px}
+.demo-tools .link{padding-inline:5px}
+.demo-tools [data-action="scenarios"]{color:var(--ink)}
+#drill{margin-bottom:14px;padding:10px 14px;background:#fff9ec;border-radius:12px;border:1px solid #f1dfb1;display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+#drill[hidden]{display:none}
+#drill p{font-size:13px;color:#715020;line-height:1.6;flex:1;min-width:160px}
+#drill strong{margin-right:8px;color:#784618}
+#drill button{color:#784618;min-height:26px}
+dialog.chooser{width:min(740px,calc(100% - 28px))}
+dialog.chooser[open]{display:flex;flex-direction:column}
+dialog.chooser h2{margin:0 70px 8px 0}
+dialog.chooser .actions{position:absolute;right:18px;top:15px;margin:0}
+dialog.chooser>p{font-size:13px}
+.drill-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:8px -5px 0;padding:5px;overflow:auto}
+.drill-grid section{display:grid;gap:8px;grid-template-rows:auto repeat(5,1fr)}
+.drill-grid button{white-space:normal;align-items:flex-start;flex-direction:column;text-align:left;gap:2px;padding:8px 12px;scroll-margin-block:5px}
+.drill-grid button:hover{border-color:var(--teal);background:var(--wash)}
+.drill-grid small{font-size:12px;font-weight:400}
+.drill-grid .tag{color:var(--teal);background:var(--soft);font-size:13px;justify-self:start}
+.drill-grid .tag.file{color:#355e88;background:#e9f2fc}
+.task.warn{background:#fff8eb;border-color:#efdeb9}
+.task.warn .dim,.task.warn .label,.task.warn svg{color:#83501d}
+.task.good{background:#effaf6;border-color:#ccede2}
+.task.good .label,.task.good .dim{color:#1e6052}
+.task-controls{flex-wrap:wrap;justify-content:flex-end}
+.task .row{align-items:center}
+.task .label{flex-wrap:wrap}
+.approval-card{border:1px solid #b9d7df;box-shadow:inset 3px 0 #378796;background:#f5fafb;border-radius:12px;margin:16px 0 0;padding:15px 18px}
+.approval-card .row{gap:10px;flex-wrap:wrap}
+.approval-card .tag{color:#255b75;background:#e2f0f4}
+.approval-card h3{margin-top:8px}
+.approval-card p{font-size:13px;color:var(--body);overflow-wrap:anywhere;margin-top:4px}
+.approval-card .actions{margin-top:10px;justify-content:flex-start}
+.approval-card time{color:#4f6c78;font-size:13px;font-variant-numeric:tabular-nums}
+.approval-card .item{padding:10px 0 0}
+.approval-card label{display:flex;align-items:center;gap:7px;margin-top:9px;font-size:13px;color:var(--body)}
+.approval-card input{margin:0;accent-color:var(--teal);width:16px;height:16px}
+.screen-reader{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.review-trace{margin-top:12px;color:var(--body);font-size:13px;border-radius:10px}
+.review-trace summary{cursor:pointer;width:fit-content;padding:7px 5px;color:var(--dim)}
+.review-trace summary:hover{color:var(--teal)}
+.review-trace ol{padding:3px 16px 3px 42px;border:1px solid var(--line);border-radius:12px;margin:4px 0;background:var(--paper)}
+.review-trace li{padding:8px 0;overflow-wrap:anywhere}
+.review-trace li+li{border-top:1px solid var(--line)}
+.review-trace li::marker{font-variant-numeric:tabular-nums;color:var(--dim)}
+.review-trace code{display:block;color:var(--teal);font-size:12px;margin-top:2px;white-space:normal}
+button,section,.task,.approval-card{scroll-margin-block:96px 14px}
+.inbox .item{scroll-margin-top:125px}
+@media(prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;--ink:#edf6f8;--body:#c8d9df;--dim:#a5b7c1;--teal:#6ce1c9;--soft:#183e3b;
+    --line:#394850;--paper:#171f25;--wash:#222d34;--danger:#ff8995;--warn:#ffbd85;background:#0a1119
+  }
+  .head,.segment .on,.window,dialog,kbd{background:var(--paper)}
+  .tag,.segment,.desktop .screen .path,.task,.approval-card{background:var(--wash)}
+  .frame,.item+.item,.task,dialog input,kbd{border-color:var(--line)}
+  .solid{color:#082a26}
+  .danger{border-color:#854551}
+  .banner{color:var(--ink);background:linear-gradient(109deg,#1c3635,#16413d)}
+  .item.chosen,.task.good,.paste-btn:enabled,.switch[aria-pressed=true]{background:var(--soft);border-color:#2c6e64}
+  .hint-off,#drill,.task.warn{background:#442e1e;border-color:#805839}
+  .hint-off,#drill p,#drill strong,#drill button,.task.warn .dim,.task.warn .label,.task.warn svg{color:var(--warn)}
+  .task.good .dim,.task.good .label{color:var(--teal)}
+  .approval-card{border-color:#385c70}.approval-card time{color:var(--body)}
+  .approval-card .tag,.drill-grid .tag.file{background:#285068;color:#d3eeff}
+  progress::-webkit-progress-bar{background:var(--line)}
+  .doc{color:#a3ceff;background:#244369}.pdf{color:#ffafa0;background:#542826}
+  .zip,.folder{color:var(--warn);background:#493418}.xlsx{color:#91e7ce;background:#1b4840}
+  .png{color:#d6c2ff;background:#3f345d}
+  dialog::backdrop{background:#0009}
+  button:enabled:hover{filter:brightness(1.17)}
+}
+@media(max-width:900px){
+  .wrap{padding:14px}.head,.body{padding:16px}.columns{gap:12px}
+  .item{padding:11px 12px;gap:9px}.item .link{padding-inline:4px}
+}
+@media(max-width:779px){
+  .demo-nav{width:100%;justify-content:space-between}
+  .demo-nav .segment{flex:1}
+  .demo-nav .segment button{flex:1;padding-inline:6px}
+  .pair-link{flex:1;padding-inline:4px}
+  .bar{gap:10px}
+  .task .row{flex-wrap:wrap}
+  .task .row>.grow{flex-basis:170px}
+  .task-controls{justify-content:flex-start}
+  .approval-card:has(time){order:-1;margin:0 0 12px}
+  .body:has(.running) .approval-card{order:-1;margin:0 0 12px}
+  .columns{display:block}.pane{min-height:220px}
+  .mobile-tabs{display:flex;margin:0 0 12px}.mobile-tabs button{flex:1}
+  .body:has(.running){display:flex;flex-direction:column}.body:has(.running) .banner{display:none}
+  .task.running{order:-1;margin:0 0 12px}
+  .pane.hide-small{display:none}.banner{font-size:13px;padding:12px}
+  .head .device{font-size:13px}.foot{flex-wrap:wrap}
+}
+@media(max-width:559px){
+  .demo-nav{display:contents}
+  .demo-nav .segment{flex-basis:100%;order:3}
+  .bar .demo-nav .demo-tools{width:auto;gap:4px}
+  .demo-tools button{font-size:12px;padding:4px 7px;min-height:32px}
+  .demo-tools button svg{display:none}
+  .drill-grid{grid-template-columns:minmax(0,1fr)}
+  .drill-grid section{grid-template-rows:auto}
+  .drill-grid button{padding:10px 12px}
+  dialog.chooser .actions{top:10px;right:14px}
+  .approval-card{padding:12px}
+  dialog{padding:18px}
+  #drill{gap:2px;padding:8px 10px;align-items:flex-start}
+  #drill .link{padding-inline:4px}
+  .bar .segment button[data-action="role"]{padding:4px;font-size:12px}
+  .pair-link{font-size:12px;padding-inline:2px}
+  .bar button[data-action="reset"]{font-size:12px;padding:3px}
+  .desktop .screen{padding:0 8px 8px}.desktop .pane{min-height:0}
+  .pane .file-pick{gap:6px}.pane .item{gap:4px}
+  .pane button[data-action="send"] svg,.pane button[data-action="get"] svg{display:none}
+  .pane .copy-btn{min-width:28px}
+  .clipboard-status{gap:6px;margin-bottom:10px}.switch{min-height:32px;margin-left:auto;font-size:12px}
+  .window>.row{padding:9px}.window .row .flex{gap:2px}
+  .wrap{padding:10px}.bar{margin-bottom:10px}.bar .flex:last-child{width:100%}
+  .bar .segment{flex:1}.bar .segment button{flex:1;padding-inline:6px}
+  .head,.body,.task{padding:12px}.head>div:first-child{display:block}
+  .head .device{margin:4px 0 0;padding:0;border:0;font-size:12px}
+  .head .device svg,.head .device small{display:none}
+  h1{font-size:17px}h2{font-size:15px}.shield{font-size:12px}
+  .head>div:last-child{align-items:flex-end;gap:2px;flex-direction:column-reverse}
+  .pane>.row,.inbox>.row{padding:10px 12px;min-height:48px;flex-wrap:wrap}
+  .item{gap:8px;padding:10px}.doc{width:32px;height:36px}
+  .item strong{font-size:13px}.item .link{padding-inline:4px}
+  .inbox .item{flex-wrap:wrap}.inbox .item .grow{min-width:125px}
+  .inbox .item .flex{margin-left:auto}.approval{padding:0;margin:16px auto}
+  .approval h2{font-size:18px}.banner{margin-bottom:12px;align-items:flex-start}
+  .bar .brand{font-size:16px}.brand img{width:28px;height:28px}
+  button{padding-inline:10px}.task,.inbox{margin-top:12px}
+}
+@media(max-height:359px){
+  .head{padding-block:6px}.head .device,.shield{display:none}
+  .body:has(.running) .columns,.body:has(.running) .mobile-tabs{display:none}
+  .task.running{margin:0}.body:has(.running) .clipboard-status{display:none}
+  .body:has(.approval-card){display:flex;flex-direction:column}
+  .body:has(.approval-card) .approval-card{order:-2;margin-block:0 8px}
+  .head{position:relative}
+  .approval-card{padding:10px 14px}
+  .approval-card h3{margin-top:4px}
+  .approval-card .actions{margin-top:6px}
+  dialog{padding:14px 18px}
+  dialog .actions{margin-top:12px}
+}
+@media(max-width:350px){
+  .brand{font-size:13px!important;gap:5px}.brand .tag{font-size:10px;padding:3px 5px}
+  .demo-tools button{padding-inline:4px}
+  .bar{column-gap:4px}
+  .pane .row>.flex{flex-wrap:wrap}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="bar">
+    <div class="flex brand"><img src="../../../ohos/AppScope/resources/base/media/app_icon.png" alt="">开鸿无界<span class="tag">交互原型</span></div>
+    <div class="demo-nav">
+      <nav class="segment" aria-label="演示场景">
+        <button data-action="role" data-id="desktop">远控桌面</button>
+        <button data-action="role" data-id="client">文件窗口</button>
+        <button data-action="role" data-id="host">机主审批</button>
+        <a class="pair-link" href="file-pair.html" target="_blank" rel="noopener" title="在新标签页中打开双端联动演练">双端联动 ↗</a>
+      </nav>
+      <div class="demo-tools">
+        <button data-action="scenarios" aria-haspopup="dialog">演练场景</button>
+        <button class="link" data-action="reset">重置</button>
+      </div>
+    </div>
+  </header>
+  <aside id="drill" hidden></aside>
+  <main class="frame" id="app"></main>
+  <details class="review-trace" id="trace">
+    <summary>查看模拟流程</summary>
+    <ol id="records"></ol>
+    <small>仅展示本页模拟的操作和协议步骤，不代表真实网络记录。</small>
+  </details>
+  <div id="announce" class="screen-reader" role="status" aria-live="polite"></div>
+  <footer class="foot"><span>原型只操作示例文件，不连接设备，不读写系统剪贴板。</span><span>切换场景会清空本次演示。</span></footer>
+</div>
+<dialog id="popup" aria-labelledby="title"></dialog>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+const shapes = {
+  computer:'M3 4h18v12H3z M12 16v4m-5 0h10',
+  copy:'M9 9h12v12H9z M5 15H3V3h12v2',
+  paste:'M9 5H5v16h14V5h-4 M9 3h6v4H9z M9 12h6m-6 4h4',
+  shield:'M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z M8 11l3 3 5-5',
+  upload:'M12 15V3m-5 5 5-5 5 5 M4 14v6h16v-6',
+  download:'M12 3v12m-5-5 5 5 5-5 M4 14v6h16v-6',
+  swap:'M3 7h17l-4-4 M21 17H4l4 4',
+  plus:'M12 5v14M5 12h14',
+  inbox:'M3 14 6 4h12l3 10v6H3z M3 14h5l2 3h4l2-3h5',
+  folder:'M3 6V4h7l3 3h8v13H3V6Z M3 10h18',
+  refresh:'M20 10a8 8 0 1 0 0 5 M20 4v6h-6',
+  back:'M4 12h16 M10 6l-6 6 6 6',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 11v5m0-9v.3',
+  done:'M4 12l5 5L20 6'
+};
+const icon = key => '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+shapes[key]+'"/></svg>';
+const escapeText = val => String(val).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const button = (act,label,id='',cls='link',disabled=false) =>
+  '<button class="'+cls+'" data-action="'+act+'" data-id="'+id+'"'+(disabled?' disabled':'')+'>'+label+'</button>';
+const file = (name,size) => ({name,size});
+const pool = [file('启动清单.xlsx','84 KiB'),file('现场记录.png','3.2 MiB'),file('设备说明.pdf','1.6 MiB'),file('接口示例.zip','24 MiB')];
+const sample = file('回归报告.pdf','2.4 MiB');
+const scenarios = {
+  permission:{role:'desktop',title:'首次授权与拒绝',hint:'打开文件复制粘贴，分别模拟本机授权和机主回应。'},
+  unsupported:{role:'desktop',title:'对端不支持',hint:'保留远控，或结束本轮后单独连接文件窗口。'},
+  changed:{role:'desktop',title:'剪贴板有新内容',hint:'复制远端的「日志样本.zip」。准备期间模拟本机又复制了文本。'},
+  uri:{role:'desktop',title:'系统无法提供粘贴',hint:'复制远端文件，模拟本机无法发布文件引用，改从收件箱另存。'},
+  expiry:{role:'desktop',title:'粘贴副本过期',hint:'复制远端文件，显示「可以粘贴」后点「模拟 10 分钟后」，再重新复制。'},
+  approval:{role:'client',title:'机主逐件审批',hint:'把「现场记录.png」粘贴到远端，再从机主视角允许或拒收。'},
+  space:{role:'client',title:'收件空间不足',hint:'试着下载「日志样本.zip」，腾出模拟空间后重试。'},
+  receipt:{role:'client',title:'上传回执丢失',hint:'发送「现场记录.png」，等待回执超时，再刷新目录核对。'},
+  network:{role:'client',title:'传输中断',hint:'下载任意文件。模拟中途断线，重新连接后从头传输。'},
+  save:{role:'client',title:'另存失败',hint:'下载文件后点「另存为」。第一次写入失败，收件仍可另存。'}
+};
+let state, timer, countdown, exportTimeout, onConfirm;
+const exportLifetime=10*60*1000;
+function stopTimers() {
+  clearInterval(timer);
+  clearInterval(countdown);
+  clearTimeout(exportTimeout);
+}
+function record(label, detail='') {
+  const records=el('records');
+  const li=document.createElement('li');
+  li.textContent=label;
+  if (detail) {
+    const code=document.createElement('code');
+    code.textContent=detail;
+    li.append(code);
+  }
+  records.append(li);
+  if (records.children.length>24) {
+    records.firstElementChild.remove();
+    records.start++;
+  }
+}
+function scene() {
+  const [view,key]=location.hash.slice(1).split('/');
+  const role=['desktop','host'].includes(view)?view:'client';
+  return [role,Object.hasOwn(scenarios,key)&&scenarios[key].role===role?key:''];
+}
+function route(role,key='') {
+  const next='#'+role+(key?'/'+key:'');
+  if (location.hash!==next) history.replaceState(null,'',next);
+  reset(role,key);
+}
+function switchDemo(role,key='') {
+  const s=state;
+  const unsaved=s.inbox.length, busy=!!s.job;
+  if (!unsaved&&!busy&&!s.unconfirmed) return route(role,key);
+  const warning=(unsaved?'本机有 '+unsaved+' 份示例收件还未另存。':'')+
+    (s.unconfirmed||s.job?.stage==='reply'?'上次上传结果尚未核对。':busy?'当前任务尚未结束。':'');
+  el('popup').close();
+  modal('清空本次演示？','<p>'+warning+'继续会清空当前演示的数据。</p>','清空并继续',
+    ()=>route(role,key),'返回处理',true);
+}
+function openScenarios() {
+  const group=(role,title)=>{
+    const cards=Object.entries(scenarios).filter(([,item])=>item.role===role).map(([key,item])=>
+      button('scenario','<strong>'+item.title+'</strong><small>'+item.hint+'</small>',key,''));
+    return '<section aria-label="'+title+'"><h3 class="tag '+(role==='desktop'?'':'file')+'">'+title+'</h3>'+cards.join('')+'</section>';
+  };
+  modal('选择演练场景','<p>每次演练使用一组新的示例数据。切换时会结束当前演示。</p>'+
+    '<div class="drill-grid">'+group('desktop','远控桌面')+group('client','文件窗口')+'</div>','',null,'返回');
+  el('popup').classList.add('chooser');
+}
+function reset(role,key='') {
+  stopTimers();
+  el('popup').close();
+  const host=role==='host', desktop=role==='desktop';
+  const ohPeer=key==='approval'||key==='permission';
+  const unavailable=key==='unsupported';
+  state={
+    host,role,desktop,key,ohPeer,unavailable,
+    phase:host?'pending':'ready',tab:'local',inside:false,
+    enabled:!host&&!unavailable&&key!=='permission',selected:null,clip:null,target:'local',saved:[],
+    sources:host?[pool[0]]:[pool[0],pool[1],pool[2]],
+    root:[...(key==='approval'?[]:[file('设计资料','文件夹')]),pool[2],file('日志样本.zip','32 MiB')],
+    folder:[file('布局说明.pdf','930 KiB'),file('桌面预览.png','4.7 MiB')],
+    inbox:[],exports:[],job:null,review:null,notice:'',tone:'',recovery:'',retry:null,
+    progress:0,fault:key,unconfirmed:null,peerInbox:[],clipChanged:false,
+    taskId:0,connection:1
+  };
+  el('records').replaceChildren();
+  el('records').start=1;
+  el('trace').open=false;
+  const scenario=scenarios[key];
+  el('drill').hidden=!scenario;
+  el('drill').innerHTML=scenario?'<p><strong>'+scenario.title+'</strong>'+scenario.hint+'</p>'+button('exit-scenario','退出演练'):'';
+  record(host?'等待机主允许本次文件连接':desktop?'模拟已建立加密桌面连接':'模拟已建立独立文件连接',
+    desktop?'DEFAULT_CONN':'FILE_TRANSFER · LoginRequest.file_transfer');
+  if (unavailable) record('远端未声明文件剪贴板能力，禁用快捷传输','has_file_clipboard = false');
+  if (host) beginReview('invite');
+  else render();
+}
+function armDeadline(onExpire) {
+  clearInterval(countdown);
+  const deadline=Date.now()+60000;
+  const update=()=>{
+    const remaining=Math.max(0,Math.ceil((deadline-Date.now())/1000));
+    document.querySelectorAll('time[data-countdown]').forEach(t=>{t.textContent=remaining+' 秒内确认'});
+    if (!remaining) {
+      clearInterval(countdown);
+      onExpire();
+    }
+  };
+  countdown=setInterval(update,1000);
+  return deadline;
+}
+function beginReview(kind) {
+  const s=state;
+  const review={kind};
+  s.review=review;
+  review.deadline=armDeadline(()=>{
+    if (s===state&&s.review===review) decideReview('timeout');
+  });
+  render();
+  document.querySelector('.approval-card')?.scrollIntoView({block:'nearest'});
+}
+function decideReview(answer) {
+  const s=state, review=s.review;
+  if (!review) return;
+  clearInterval(countdown);
+  s.review=null;
+  const timeout=answer==='timeout'||Date.now()>=review.deadline;
+  const allow=!timeout&&answer==='allow';
+  if (review.kind==='invite') {
+    if (!allow) return end(timeout?'等待确认超时，邀请已失效。':'已拒绝本次连接。');
+    s.phase='ready';
+    record('机主允许连接，公开已选文件清单','LoginResponse.peer_info → FileResponse.dir');
+    render();
+    return;
+  }
+  if (review.kind==='permission') {
+    s.enabled=allow;
+    record(allow?'机主允许本次文件复制粘贴':'未获机主授权，文件剪贴板保持关闭','PermissionInfo.File = '+allow);
+    notice(allow?'双方已允许，现在可以复制文件。':(timeout?'机主未及时回应。':'机主拒绝了请求。')+'可继续远控，文件复制粘贴仍关闭。',
+      allow?'good':'warn');
+    return;
+  }
+  if (review.kind==='transfer'&&s.job) {
+    if (!allow) {
+      record(timeout?'收件审批超时，未接收数据':'机主拒收，未接收数据','FileResponse.error');
+      s.job=null;
+      notice((timeout?'机主未及时确认。':'机主已拒收。')+'没有发送文件内容，连接仍可使用。','warn');
+    } else {
+      record('机主同意接收，开始传输','FileAction.send_confirm(offset_blk=0)');
+      if (el('lose-reply')?.checked) s.fault='receipt';
+      runJob(s.job);
+    }
+  }
+}
+function row(f,actions='',note='',side='',id=0) {
+  const folder = f.size === '文件夹';
+  const ext = folder?'folder':f.name.split('.').pop().toLowerCase();
+  const style = ['zip','pdf','xlsx','png','folder'].includes(ext)?ext:'';
+  const split=folder?-1:f.name.lastIndexOf('.');
+  const label=split>0?'<span class="stem">'+escapeText(f.name.slice(0,split))+'</span><span class="suffix">'+
+    escapeText(f.name.slice(split))+'</span>':'<span class="stem">'+escapeText(f.name)+'</span>';
+  const info='<span class="doc '+style+'">'+(folder?icon('folder'):escapeText(ext.slice(0,4).toUpperCase()))+
+    '</span><span class="grow"><strong title="'+escapeText(f.name)+'">'+label+'</strong><small>'+f.size+
+    (note?' · '+note:'')+'</small></span>';
+  if (!side) return '<div class="item">'+info+actions+'</div>';
+  const selected=state.selected?.f===f && state.selected.side===side;
+  const ref=side+':'+id;
+  const copy='<button class="link copy-btn" data-action="copy" data-id="'+ref+'" title="复制 · Ctrl+C" aria-label="复制 '+escapeText(f.name)+'"'+
+    (state.job||!state.enabled||state.review?' disabled':'')+'>'+icon('copy')+'</button>';
+  return '<div class="item'+(selected?' chosen':'')+'"><button class="file-pick" data-action="select" data-id="'+ref+
+    '" aria-pressed="'+selected+'" aria-keyshortcuts="Control+C"'+(state.job||state.review?' disabled':'')+'>'+info+'</button>'+copy+actions+'</div>';
+}
+function remoteFiles() {return state.inside?state.folder:state.root}
+function hostPanels() {
+  const s=state, busy=!!s.job;
+  return '<div class="banner"><div class="flex">'+icon('info')+'<span>对方只看到供下载清单。新收到的文件仅你可见。</span></div></div>'+
+    tabs('供对方下载','接收请求')+'<div class="columns"><section class="pane '+(s.tab==='local'?'':'hide-small')+'">'+
+    '<div class="row"><h2>'+icon('computer')+'供对方下载</h2>'+picker()+'</div>'+
+    '<div class="path">虚拟根目录 / · '+s.sources.length+' 个文件</div>'+
+    (s.sources.map((f,i)=>row(f,button('remove','撤下',i,'link',busy))).join('')||'<p class="empty">选择一个本机文件</p>')+
+    '</section><section class="pane '+(s.tab==='remote'?'':'hide-small')+'"><div class="row"><h2>'+icon('inbox')+'接收请求</h2>'+
+    button('request','模拟对方上传','','',busy||s.inbox.length>0)+'</div><div class="path">每个文件单独确认</div><p class="empty">'+
+    (busy?'正在接收文件…':s.inbox.length?'请先处理下方收件，再模拟下一次上传。':'等待对方发送文件')+'</p></section></div>';
+}
+function picker() {
+  return button('pick',icon('plus')+'选择文件','','solid',!!state.job||pool.every(f=>state.sources.includes(f)));
+}
+function tabs(local,remote) {
+  return '<div class="segment mobile-tabs">'+button('tab',local,'local',state.tab==='local'?'on':'')+
+    button('tab',remote,'remote',state.tab==='remote'?'on':'')+'</div>';
+}
+function pane(side,title) {
+  const selected=state.target===side && state.clip;
+  return '<section tabindex="0" aria-label="'+title+'" data-side="'+side+'" class="pane '+
+    (state.tab===side?'':'hide-small ')+(selected?'target ':'')+(state.desktop&&side==='remote'?'screen':'')+'">';
+}
+function pasteButton(side) {
+  return button('paste',icon('paste')+'粘贴',side,'paste-btn',!!state.job||!state.enabled||!state.clip||state.clip.side===side);
+}
+function filePanels() {
+  const s=state,busy=!!s.job;
+  const remote=s.desktop?'远控桌面':'远端';
+  const destination=s.clip?.side==='local'?remote:(s.desktop?'本机「文档」':'本机收件箱');
+  const help=s.unavailable?'此设备不支持桌面文件粘贴。可以继续远控，也可以改用文件窗口。':
+    s.review?.kind==='permission'?'等待机主授权。允许之前，本机不会读取剪贴板。':
+    s.review?.kind==='transfer'?'文件名和大小已提交。机主确认后才会传输内容。':
+    !s.enabled?(s.desktop?'文件复制粘贴已关闭。开启需双方同意。':'窗口内的复制粘贴已关闭，仍可使用发送和下载。'):
+    s.clipChanged?'本机刚复制了新内容，收到的文件会转入收件箱。':
+    s.job?.preparing?'正在准备「'+escapeText(s.job.f.name)+'」，请等到显示「可以粘贴」。':
+    s.job?.viaPaste?'正在粘贴「'+escapeText(s.job.f.name)+'」。可在下方查看进度或取消。':
+    s.clip?'已复制「'+escapeText(s.clip.f.name)+'」。在'+destination+'按 <kbd>Ctrl + V</kbd> 粘贴。':
+    '选中文件按 <kbd>Ctrl + C</kbd>，再到另一端按 <kbd>Ctrl + V</kbd>。也可点复制图标和「粘贴」。';
+  const toggle=s.unavailable?button('fallback','改用文件窗口','','solid'):
+    s.review?.kind==='permission'?button('withdraw','撤回请求','','danger'):
+    '<button class="switch" aria-pressed="'+s.enabled+'" data-action="toggle"'+
+    (busy&&!s.job.viaPaste?' disabled':'')+'>'+icon('paste')+
+    (s.desktop?'文件复制粘贴':'窗口内复制粘贴')+' · '+(s.enabled?'开':'关')+'</button>';
+  return '<div class="clipboard-status"><div class="banner '+(s.enabled?'':'hint-off')+'"><div class="flex">'+icon('info')+
+    '<span role="status">'+help+'</span></div>'+(s.clip?button('clear','清除'):'')+'</div>'+toggle+'</div>'+
+    tabs('本机',remote)+'<div class="columns">'+pane('local','本机')+
+    '<div class="row"><h2>'+icon('computer')+'本机</h2><div class="flex">'+pasteButton('local')+(s.desktop?'':picker())+'</div></div>'+
+    '<div class="path">'+(s.desktop?'文件管理器 / 文档':'已选择 '+s.sources.length+' 个文件 · 接收位置为收件箱')+'</div>'+
+    s.sources.map((f,i)=>row(f,s.desktop?'':button('send',icon('upload')+'发送',i,'link',busy),
+      s.saved.includes(f)?'已粘贴':'','local',i)).join('')+'</section>'+pane('remote',remote)+
+    (s.desktop?'<div class="screen-bar"><span class="flex">'+icon('computer')+'远控桌面 · '+(s.ohPeer?'开鸿':'Windows')+'</span><span class="dot">● 模拟连接</span></div><div class="window">':'')+
+    '<div class="row"><h2>'+icon('folder')+(s.desktop?s.ohPeer?'文件管理器':'文件资源管理器':'远端')+'</h2><div class="flex">'+pasteButton('remote')+
+    button('refresh',icon('refresh')+'刷新','','link',busy||!!s.review)+'</div></div><div class="path">'+
+    (s.inside?button('up',icon('back')+'上级','','link',busy||!!s.review):'')+path()+'</div>'+
+    remoteFiles().map((f,i)=>f.size==='文件夹'?row(f,button('open','进入',i,'link',busy||!!s.review)):
+      row(f,s.desktop?'':button('get',icon('download')+'下载',i,'link',busy),'','remote',i)).join('')+
+    (s.desktop?'</div>':'')+'</section></div>';
+}
+function path() {
+  if (state.key==='approval') return '/ · 机主允许下载的文件';
+  if (state.ohPeer) return '/文档/项目交接/'+(state.inside?'设计资料/':'');
+  return 'D:&#92;项目交接&#92;'+(state.inside?'设计资料&#92;':'');
+}
+function peerReview() {
+  const s=state;
+  if (!s.review) {
+    return s.key==='approval'&&s.peerInbox.length?
+      '<section class="approval-card"><span class="tag">模拟机主端</span><p>机主收件箱已有 '+s.peerInbox.length+
+      ' 份收件。接收的文件没有加入供下载清单。</p></section>':'';
+  }
+  const permit=s.review.kind==='permission';
+  const desc=permit?'允许本轮双向文件复制粘贴？':'允许接收这个文件？';
+  const details=permit?'对方可能在粘贴前读取复制的文件。关闭本次授权后，需要重新申请。':
+    '文件先存入机主的私有收件箱，退出应用前请另存。';
+  return '<section class="approval-card" aria-label="模拟机主端确认"><div class="row"><span class="tag">模拟机主端 · 仅机主可操作</span>'+
+    '<time data-countdown>60 秒内确认</time></div><h3>'+desc+'</h3>'+
+    (permit?'':row(s.job.f))+'<p>'+details+'</p>'+
+    (permit?'':'<label><input id="lose-reply" type="checkbox">模拟本次上传回执丢失</label>')+'<div class="actions">'+
+    button('decide','拒绝','deny','danger')+button('decide',permit?'本次允许':'接收到收件箱','allow','solid')+'</div></section>';
+}
+function taskPanel() {
+  const s=state, job=s.job;
+  const idle=s.host?'暂无任务。可模拟一次对方上传。':s.desktop?
+    (s.enabled?'模拟双方已授权，仅在本轮会话中生效。':'暂无文件传输。'):'可直接复制粘贴，也可点击「发送」或「下载」。';
+  const review=s.review?.kind==='transfer';
+  let controls='';
+  if (job) controls=button('cancel',job.preparing?'取消准备':review?'撤回发送':job.stage==='reply'?'停止等待':'取消传输','','danger');
+  if (s.recovery==='space') controls=button('free','模拟腾出空间','','');
+  if (s.recovery==='retry') controls=button('retry','从头重试','','solid');
+  if (s.unconfirmed&&!job) controls=button('verify',s.ohPeer?'与机主核对':'刷新目标目录','','solid');
+  if (s.recovery==='save') controls=button('saveAgain','更换保存位置','','solid');
+  if (s.clip?.expiresAt) controls=button('keep','改为另存','','')+
+    (s.key==='expiry'?button('expire','模拟 10 分钟后','',''):'');
+  const heading=review?'等待机主确认':job?'传输任务':s.tone==='warn'?'需要处理':'传输任务';
+  return '<section class="task '+(job?'running':s.tone)+'"><div class="row"><div class="grow">'+
+    '<h3 class="label">'+icon(s.tone==='warn'?'info':s.tone==='good'?'done':'swap')+heading+'</h3>'+
+    '<p class="dim" id="notice">'+escapeText(s.notice||idle)+'</p></div>'+
+    '<div class="task-controls">'+controls+'</div></div>'+
+    (review?'<div class="foot">已发送 0 B</div>':job?
+      '<progress id="progress" max="100" value="0" aria-label="传输进度"></progress><div class="foot"><span id="step"></span><b id="percent">0%</b></div>':'')+
+    '</section>';
+}
+function render() {
+  const s=state,busy=!!s.job,ended=s.phase==='ended',offline=s.phase==='offline',connect=s.phase==='connect';
+  document.querySelectorAll('[data-action="role"]').forEach(b=>{
+    b.classList.toggle('on',b.dataset.id===s.role);
+    b.setAttribute('aria-pressed',b.dataset.id===s.role);
+  });
+  const peer=s.host?'Windows 主控':s.ohPeer?'开鸿工作站':'设计工作站';
+  el('app').classList.toggle('desktop',s.desktop);
+  document.querySelector('.pair-link').href='file-pair.html#'+(s.desktop?'desktop':'files');
+  let html='<div class="head"><div class="flex"><h1>'+(s.desktop?'远程协助':'文件互传')+'</h1><div class="device">'+icon('computer')+
+    '<div>'+peer+' <small>· '+(s.ohPeer?'OHDesk':'Windows')+'</small><br><small>'+(s.ohPeer?'KaihongOS':'RustDesk 1.5.5')+'</small></div></div></div>'+
+    '<div class="flex">'+(ended||offline||connect?'<span class="dim">'+(ended?'连接已结束':offline?'网络已断开':'等待独立连接')+'</span>':
+    '<span class="shield">'+icon('shield')+'自建中继 · 已加密</span>'+button('disconnect','断开','','danger'))+'</div></div><div class="body">';
+  if (offline||connect) {
+    html+='<section class="approval"><div class="icon">'+icon('computer')+'</div><h2>'+
+      (offline?'传输中断':'连接文件窗口')+'</h2><p class="dim">'+
+      (offline?'未完成的临时文件已清理。请重新连接后从头传输，已收件仍可另存。':
+        '远控已结束。文件窗口需要独立验证连接码，不沿用桌面授权。此处使用模拟连接，不需要输入真实信息。')+
+      '</p><div class="actions">'+button('end','结束演示','','')+
+      button('reconnect',offline?'模拟重新连接':'模拟独立连接','','solid')+'</div></section>';
+  } else if (ended||s.phase==='pending') {
+    html+='<section class="approval"><div class="icon">'+icon(ended?'done':'shield')+'</div><h2>'+
+      (ended?'本次连接已结束':'允许对方传输文件？')+'</h2><p class="dim">'+
+      (ended?(s.inbox.length?'仍有文件待另存，请在退出应用前处理。':'本次授权已失效。'):
+      '对方自报 ID  286 ••• 415。允许后，对方可以下载下方文件。每次接收仍需你确认，屏幕和键鼠不会共享。')+'</p>'+
+      (ended?'':row(s.sources[0],'','供对方下载')+'<p class="dim"><time data-countdown>60 秒内确认</time></p>')+
+      '<div class="actions">'+(ended?button('reset','重新演示','','solid'):button('end','拒绝','','danger')+button('accept','允许本次文件互传','','solid'))+'</div></section>';
+  } else {
+    html+=s.host?hostPanels():filePanels();
+    html+=peerReview()+taskPanel();
+  }
+  if (s.inbox.length) {
+    html+='<section class="inbox"><div class="row"><h2>'+icon('inbox')+'本机收件箱 · '+s.inbox.length+
+      '</h2><small>退出应用前请另存，未保存的收件将清理</small></div>'+
+      s.inbox.map((f,i)=>row(f,'<div class="flex">'+button('discard','丢弃',i,'link',busy)+button('save','另存为',i,'solid',busy)+
+        '</div>',s.failedSave===f?'保存失败，可重试':'待另存')).join('')+'</section>';
+  }
+  if ((ended||offline||connect)&&s.notice) html+='<p class="dim">'+escapeText(s.notice)+'</p>';
+  el('app').innerHTML=html+'</div>';
+  el('announce').textContent=s.notice;
+  if (s.job&&s.job.stage!=='review') updateProgress(s.job);
+}
+function modal(title,body,ok,callback,cancel='取消',destructive=false) {
+  const d=el('popup');
+  d.classList.remove('chooser');
+  delete d.dataset.localPaste;
+  onConfirm=callback;
+  d.innerHTML='<h2 id="title">'+title+'</h2>'+body+'<p class="error" role="alert" id="error"></p><div class="actions">'+
+    button('dismiss',cancel,'','')+(ok?button('confirm',ok,'',destructive?'danger':'solid'):'')+'</div>';
+  d.showModal();
+  if (el('rename')) el('rename').focus();
+}
+function notice(message,tone='',recovery='') {
+  state.notice=message;
+  state.tone=tone;
+  state.recovery=recovery;
+  render();
+  if (tone==='warn') document.querySelector('.task')?.scrollIntoView({block:'nearest'});
+}
+function end(message='') {
+  const s=state;
+  const awaitingReply=s.job?.stage==='reply'||s.unconfirmed;
+  stopTimers();
+  el('popup').close();
+  s.phase='ended';
+  s.job=s.review=s.clip=s.selected=s.retry=null;
+  s.enabled=false;
+  s.sources=[];
+  if (s.fault!=='save') s.fault='';
+  record('连接结束，撤销本轮文件权限','Closing → Idle');
+  notice(awaitingReply?'未确认上次上传的结果，请在远端核对后再发送。':message);
+}
+function reconnect() {
+  const s=state;
+  if (!['offline','connect'].includes(s.phase)) return;
+  s.phase='ready';
+  s.connection++;
+  s.taskId=0;
+  s.enabled=true;
+  s.tab=s.target='local';
+  s.inside=false;
+  s.sources=pool.slice(0,3);
+  record('模拟重新验证连接身份，创建新文件会话','FILE_TRANSFER · LoginRequest.file_transfer');
+  notice('已建立独立文件连接。请选择要传输的文件。','good');
+}
+function updateProgress(job) {
+  if (job!==state.job||!el('progress')) return;
+  const n=state.progress;
+  const rate=Math.max(0,Math.min(100,Math.round((n-10)*100/90)));
+  el('progress').value=rate;
+  el('percent').textContent=rate+'%';
+  const count=Number.parseFloat(job.f.size)*rate/100;
+  const waiting=job.approved||state.host?'机主已同意接收':job.preparing?'正在获取文件信息':
+    state.desktop?'等待远端读取':job.sending?'等待对方允许':'正在核对文件信息';
+  const completion=job.sending?(state.desktop?'正在结束发送':'等待对端回复'):'正在校验收件';
+  el('step').textContent=n<10?waiting:n>=100?completion:count.toFixed(1)+' / '+job.f.size;
+  if (job.stage==='reply') document.querySelector('[data-action="cancel"]').textContent='停止等待';
+}
+function unknownResult(job) {
+  const s=state;
+  stopTimers();
+  if (s.fault==='receipt') s.fault='';
+  s.job=null;
+  s.unconfirmed={f:job.f,inside:job.inside};
+  record('文件数据发送完毕，尚无完成回执','FileResponse.done → 等待回复超时或停止等待');
+  promptVerification();
+}
+function promptVerification() {
+  const hint=state.ohPeer?'机主的收件不会公开。请与机主核对，避免重复发送。':
+    '请先刷新目标目录，避免重复发送。';
+  notice('上传结果未知，未收到对端回执。'+hint,'warn');
+}
+function verifyDirectory() {
+  const s=state;
+  if (!s.unconfirmed) return;
+  const {inside,f}=s.unconfirmed;
+  if (s.ohPeer) {
+    modal('请与机主核对收件',row(f)+'<p>通过其他方式询问机主是否已收到文件。刷新目录无法查看机主的私有收件箱。</p>'+
+      '<div class="options">'+button('missing','模拟机主确认未收到','','')+'</div>',
+      '模拟机主已确认收到',()=>{
+        s.unconfirmed=s.clip=s.selected=null;
+        s.peerInbox.push(f);
+        record('演示机主在会话外确认已收件，未补发或写入公开清单');
+        notice('机主已手动确认收到，无需重发。','good');
+      },'稍后核对');
+    return;
+  }
+  s.inside=inside;
+  s.unconfirmed=null;
+  s.clip=s.selected=null;
+  activate('remote');
+  if (!remoteFiles().some(entry=>entry.name===f.name)) remoteFiles().push(file(f.name,f.size));
+  record('刷新目标目录，核对名称和大小','FileAction.read_dir → FileResponse.dir');
+  notice('目标目录已列出同名、同大小文件。请在远端核实内容，无需立即重发。');
+}
+function transfer(direction,f,viaPaste=false) {
+  const s=state;
+  if (s.phase!=='ready'||s.job||s.review||!f||(viaPaste&&!s.enabled)) return;
+  const sending=direction==='发送',preparing=direction==='准备到本机';
+  const job={direction,f,viaPaste,preparing,sending,inside:s.inside,connection:s.connection};
+  s.tab=viaPaste?(sending?'remote':'local'):(sending?'local':'remote');
+  clearTimeout(exportTimeout);
+  s.clip=s.selected=s.retry=null;
+  s.clipChanged=false;
+  s.progress=0;
+  if (!sending&&s.inbox.length>=16) {
+    notice('收件箱已满。请先另存或丢弃部分收件，再重新接收。','warn');
+    return;
+  }
+  if (sending&&s.key==='approval'&&s.peerInbox.length>=16) {
+    notice('机主收件箱已满。请机主处理已有收件后再发送。','warn');
+    return;
+  }
+  if (s.fault==='space'&&!sending) {
+    s.retry=job;
+    record('预检可用空间不足，未创建暂存文件','Available < size + 64 MiB');
+    notice('本机仅剩 12 MiB。接收「'+f.name+'」还需保留 64 MiB 可用空间，本次未下载。','warn','space');
+    return;
+  }
+  if (s.desktop) record(preparing?'请求远端文件描述，开始本机暂存':'远端请求本机文件描述，等待范围读取',
+    'Cliprdr.format_data_request → format_data_response');
+  else {
+    job.id=++s.taskId;
+    record('任务 '+job.id+' · '+(sending?'发送文件清单和大小，等待确认':s.host?'机主已批准本次收件':'请求下载，检查文件清单及大小'),
+      sending?'FileAction.receive → FileResponse.digest':s.host?'FileAction.send_confirm(offset_blk=0)':'FileAction.send → FileResponse.dir → digest');
+  }
+  s.job=job;
+  if (s.key==='approval'&&sending) {
+    job.stage='review';
+    s.tone=s.recovery='';
+    s.notice=f.name+' · '+f.size;
+    beginReview('transfer');
+    return;
+  }
+  runJob(job);
+}
+function runJob(job) {
+  const s=state;
+  if (s.job!==job||job.connection!==s.connection||s.phase!=='ready') return;
+  job.approved=job.stage==='review';
+  job.stage='stream';
+  notice((job.viaPaste&&!job.preparing?'粘贴 · ':'')+job.direction+' · '+job.f.name+' · '+job.f.size);
+  function tick() {
+    if (s!==state||job!==s.job||job.connection!==s.connection) return;
+    s.progress+=2;
+    const n=s.progress;
+    if (n===10) {
+      if (s.desktop) {
+        record(job.preparing?'按请求范围读取，尚未替换本机剪贴板':'收到远端范围请求，开始分段发送',
+          'Cliprdr.file_contents_request(RANGE) → file_contents_response');
+      } else {
+        if (!s.host&&!job.approved) record(job.sending?'对端同意接收':'本机复核清单后同意接收',
+          'FileAction.send_confirm(offset_blk=0)');
+        record('开始按顺序传输文件块','FileResponse.block');
+      }
+    }
+    if (n===46&&s.fault==='changed'&&job.preparing) {
+      s.fault='';
+      s.clipChanged=true;
+      record('检测到用户复制了新内容，保留当前剪贴板','getChangeCount() changed');
+      notice('本机剪贴板已更新。准备完成后将提供另存。');
+    }
+    if (n===50&&s.fault==='network') {
+      stopTimers();
+      s.job=null;
+      s.phase='offline';
+      s.fault='';
+      s.enabled=false;
+      s.sources=[];
+      s.clip=s.selected=s.retry=null;
+      el('popup').close();
+      record('模拟网络断开，清理临时数据并撤销复制项','Closing → Idle');
+      notice('');
+      return;
+    }
+    if (n===100&&!s.desktop) {
+      record('数据结束，等待收件侧提交','空 block → FileResponse.done');
+      if (job.sending) job.stage='reply';
+    }
+    updateProgress(job);
+    if (n>110) {
+      clearInterval(timer);
+      if (s.fault==='receipt'&&job.sending) unknownResult(job);
+      else finishJob(job);
+    }
+  }
+  timer=setInterval(tick,job.preparing?38:85);
+  document.querySelector('.running')?.scrollIntoView({block:'nearest'});
+}
+function finishJob(job) {
+  const s=state,f=job.f;
+  if (s.job!==job||s.connection!==job.connection) return;
+  s.job=null;
+  if (job.preparing) {
+    if (s.clipChanged||s.fault==='uri') {
+      const changed=s.clipChanged;
+      s.fault='';
+      s.clipChanged=false;
+      s.inbox.unshift(file(f.name,f.size));
+      record(changed?'收到完整文件，保留新剪贴板并转入收件箱':'模拟系统拒绝发布文件引用，保留完整收件',
+        changed?'setData skipped':'setData failed');
+      notice((changed?'已保留刚复制的内容。':'系统暂时无法粘贴。')+'「'+f.name+'」已转入收件箱，可另存为。',changed?'good':'warn');
+      document.querySelector('.inbox .item')?.scrollIntoView({block:'nearest'});
+    } else {
+      record('模拟发布本机文件引用，等待系统粘贴','MIMETYPE_TEXT_URI · LOCALDEVICE');
+      stageCopy({f,side:'remote'});
+    }
+  } else if (job.sending) {
+    if (s.key==='approval') s.peerInbox.push(f);
+    else (job.inside?s.folder:s.root).push(file(f.name,f.size));
+    record(s.desktop?'已发送所请求数据，结果以目标设备为准':'对端回复任务完成',
+      s.desktop?'Cliprdr · 无保存回执':'FileResponse.done(id, 1)');
+    notice((s.desktop?'数据已发送，请在远端确认保存 · ':'对端已回复完成 · ')+f.name,'good');
+  } else {
+    s.inbox.unshift(file(f.name,f.size));
+    record('完成本机收件，尚未另存到用户目录',s.host?'FileResponse.done(id, 1)':'本地提交，无需再回 done');
+    notice('已接收，待另存 · '+f.name,'good');
+    document.querySelector('.inbox .item')?.scrollIntoView({block:'nearest'});
+  }
+}
+function cancelTransfer() {
+  const s=state, job=s.job;
+  if (!job) return;
+  stopTimers();
+  if (job.stage==='reply') return unknownResult(job);
+  if (s.key==='approval'&&s.fault==='receipt') s.fault='';
+  s.job=s.review=null;
+  s.clipChanged=false;
+  record('取消任务，不提交未完成的文件',s.desktop?'停止处理本轮文件请求':s.host?'FileResponse.error':'FileAction.cancel');
+  notice('传输已取消。需要重新传输时，请再次选择文件。');
+}
+function confirmSend(f,viaPaste=false) {
+  if (state.unconfirmed) return promptVerification();
+  const exists=name=>remoteFiles().some(x=>sameName(x.name,name));
+  if (!exists(f.name)) {
+    if (viaPaste) return transfer('发送',f,true);
+    modal('发送到远端？',row(f)+'<p>目标目录<br>'+path()+'</p>','确认发送',()=>transfer('发送',f));
+    return;
+  }
+  conflict(f,exists,'远端',next=>transfer('发送',next,viaPaste));
+}
+function sameName(a,b) {
+  return a.normalize('NFC').toLowerCase()===b.normalize('NFC').toLowerCase();
+}
+function validName(name) {
+  return name.trim().length>0 && new TextEncoder().encode(name).length<=255 &&
+    !/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name) &&
+    !/[. ]$/.test(name) && !/^(con|nul|prn|aux|com[1-9¹²³]|lpt[1-9¹²³]) *(\.|$)/i.test(name);
+}
+function conflict(f,exists,location,proceed) {
+  const suffix=f.name.lastIndexOf('.')>0?f.name.lastIndexOf('.'):f.name.length;
+  let i=2,renamed;
+  do {
+    renamed=f.name.slice(0,suffix)+' ('+i+')'+f.name.slice(suffix);
+    i++;
+  } while(exists(renamed));
+  record('遇到同名文件，等待用户改名或取消');
+  modal(location+'已有同名文件','<p>原文件将保留。请为副本换一个名称。</p>'+
+    '<input aria-label="新的文件名" id="rename" maxlength="255" value="'+escapeText(renamed)+'">',
+    location==='本机'?'改名并粘贴':location==='远端'?'改名并发送':'改名并保存',()=>{
+      const name=el('rename').value;
+      if (!validName(name)||exists(name)) {
+        el('error').textContent='请换一个有效且不重复的名称。';
+        return false;
+      }
+      proceed(file(name,f.size));
+    });
+}
+function pickRow(ref) {
+  const [side,index]=ref.split(':');
+  const f=(side==='local'?state.sources:remoteFiles())[Number(index)];
+  return f&&f.size!=='文件夹'?{side,f}:null;
+}
+function activate(side) {
+  state.target=side;
+  state.tab=side;
+  for (const pane of document.querySelectorAll('[data-side]')) {
+    pane.classList.toggle('target',!!state.clip && pane.dataset.side===side);
+  }
+}
+function selectRow(ref) {
+  const item=pickRow(ref);
+  if (!item||state.job||state.review) return;
+  state.selected=item;
+  activate(item.side);
+  render();
+  document.querySelector('[data-action="select"][data-id="'+ref+'"]')?.focus({preventScroll:true});
+}
+function stageCopy(item) {
+  const s=state;
+  clearTimeout(exportTimeout);
+  const temporary=s.desktop&&item.side==='remote';
+  const clip=temporary?{...item,expiresAt:Date.now()+exportLifetime}:item;
+  s.clip=clip;
+  if (temporary) exportTimeout=setTimeout(()=>expireCopy(clip),exportLifetime);
+  s.selected=item;
+  activate(item.side==='local'?'remote':'local');
+  notice('可以粘贴 · '+item.f.name+' · '+item.f.size+(temporary?' · 请在 10 分钟内粘贴或另存。':''));
+  const dest=document.querySelector('[data-side="'+s.target+'"]');
+  dest?.focus({preventScroll:true});
+  dest?.scrollIntoView({block:'nearest'});
+}
+function expireCopy(clip) {
+  if (!clip?.expiresAt||clip!==state.clip) return;
+  if (el('popup').open&&el('popup').dataset.localPaste) el('popup').close();
+  record('本次粘贴副本已到期，旧引用失效');
+  clearCopy('粘贴副本已过期，请重新复制远端文件。');
+}
+function keepCopy() {
+  const s=state, clip=s.clip;
+  if (!clip?.expiresAt) return;
+  if (Date.now()>=clip.expiresAt) return expireCopy(clip);
+  s.inbox.unshift(file(clip.f.name,clip.f.size));
+  record('保留本机已收到的副本，改用另存，无需再次下载');
+  clearCopy('已转入收件箱。请在退出前另存。');
+  openSave(0);
+}
+function copyFile(item) {
+  const s=state;
+  if (!s.enabled||s.job||s.review||!item||s.phase!=='ready'||s.host) return;
+  if (s.desktop) record(item.side==='remote'?'远端提供可复制的文件':'提供本机复制的示例文件','Cliprdr.format_list');
+  else record('复制本轮文件引用，尚未传输数据','本地操作 · 未发送报文');
+  if (s.desktop&&item.side==='remote') transfer('准备到本机',item.f,true);
+  else stageCopy(item);
+}
+function pasteFile(side) {
+  const s=state;
+  if (!s.enabled||s.host||s.review||s.job||s.phase!=='ready'||!s.clip) return;
+  if (s.clip.side===side) {
+    notice('请到另一端的目标文件夹粘贴。');
+    return;
+  }
+  const clip=s.clip, f=clip.f;
+  if (clip.expiresAt&&Date.now()>=clip.expiresAt) return expireCopy(clip);
+  if (side==='remote') return confirmSend(f,true);
+  if (!s.desktop) return transfer('下载',f,true);
+  const exists=name=>s.sources.some(x=>sameName(x.name,name));
+  const save=source=>{
+    if (s!==state||clip!==s.clip) return;
+    if (Date.now()>=clip.expiresAt) return expireCopy(clip);
+    clearTimeout(exportTimeout);
+    const saved=file(source.name,source.size);
+    s.saved.push(saved);
+    s.sources.unshift(saved);
+    s.clip=null;
+    s.selected={side:'local',f:saved};
+    s.tab='local';
+    record('模拟本机文件管理器完成粘贴','该操作由文件管理器执行，实际应用无保存回执');
+    notice('模拟文件管理器已粘贴到「文档」 · '+saved.name,'good');
+  };
+  if (exists(f.name)) {
+    conflict(f,exists,'本机',save);
+    el('popup').dataset.localPaste='true';
+  }
+  else save(f);
+}
+function clearCopy(message) {
+  clearTimeout(exportTimeout);
+  state.clip=null;
+  state.selected=null;
+  state.retry=null;
+  notice(message);
+}
+function toggleCopy() {
+  const s=state;
+  if (s.unavailable||s.review?.kind==='permission'||(s.job&&!s.job.viaPaste)) return;
+  if (s.enabled) {
+    s.enabled=false;
+    if (s.job) cancelTransfer();
+    record('停止复制粘贴，撤销待处理的引用',s.desktop?'OptionMessage.enable_file_transfer = No':'本地操作');
+    clearCopy('文件复制粘贴已关闭，已清除本轮复制的文件。');
+    if (s.unconfirmed) promptVerification();
+  } else if (!s.desktop) {
+    s.enabled=true;
+    notice('已开启窗口内复制粘贴，不使用系统剪贴板。');
+  } else {
+    modal('允许本次文件复制粘贴？','<p>仅此连接可用。对方可能在粘贴前读取你复制的文件。对方复制的文件会暂存在本机。</p>'+
+      '<p class="dim" style="margin-top:12px">模拟开鸿剪贴板读取授权。拒绝后仍可远控。</p>',
+      '仅本次允许',()=>{
+        record('模拟本机读取授权通过，向机主申请文件复制粘贴','OptionMessage.enable_file_transfer = Yes');
+        if (s.ohPeer) {
+          s.notice='等待机主同意。';
+          s.tone='';
+          beginReview('permission');
+        } else {
+          s.enabled=true;
+          record('模拟对端已允许文件复制粘贴','PermissionInfo.File = true');
+          notice('文件复制粘贴已开启。','good');
+        }
+      },'拒绝');
+    el('popup').querySelector('[data-action="dismiss"]').dataset.action='deny-local';
+  }
+}
+function openSave(index) {
+  const s=state,f=s.inbox[index];
+  if (!f||s.job) return;
+  const location=s.failedSave===f?'下载':'文档';
+  const exists=name=>s.exports.some(saved=>saved.location===location&&sameName(saved.name,name));
+  const complete=target=>{
+    if (s!==state||s.inbox[index]!==f) return;
+    if (s.fault==='save') {
+      s.fault='';
+      s.failedSave=f;
+      record('模拟写入失败，保留原始收件','未提交保存结果');
+      notice('「文档」暂时不可写。收件仍在，可换到「下载」重试。','warn','save');
+      return;
+    }
+    s.exports.push({name:target.name,location});
+    s.inbox.splice(index,1);
+    if (s.failedSave===f) s.failedSave=null;
+    record('模拟另存成功，移除对应的私有收件');
+    notice('已保存到「'+location+'」 · '+target.name,'good');
+  };
+  if (exists(f.name)) return conflict(f,exists,'保存位置',complete);
+  modal('另存为',row(f)+'<p>模拟系统保存位置<br>本机 / '+location+'</p>','保存',()=>complete(f));
+}
+function requestUpload() {
+  const s=state;
+  if (!s.host||s.job||s.inbox.length||s.phase!=='ready') return;
+  record('收到上传请求，等待机主逐件确认','FileAction.receive · FileResponse.digest');
+  const expire=()=>{
+    if (state!==s) return;
+    el('popup').close();
+    record('审批超时，已拒绝本次文件','FileResponse.error');
+    notice('收件确认已超时，未接收文件。','warn');
+  };
+  const deadline=armDeadline(expire);
+  modal('接收对方发来的文件？',row(sample)+'<p>来自 Windows 主控 · 286 ••• 415<br>可用空间 9.6 GiB。接收后请在退出应用前另存。</p>'+
+    '<p class="dim"><time data-countdown>60 秒内确认</time></p>','接收到收件箱',()=>{
+      clearInterval(countdown);
+      if (Date.now()>=deadline) return expire();
+      transfer('接收',sample);
+    },'拒绝');
+  el('popup').querySelector('[data-action="dismiss"]').dataset.action='refuse';
+}
+function fallback() {
+  modal('结束远控并改用文件窗口？','<p>取消可保留远控。继续会结束本次远控并清除授权，进入独立文件连接页。不会自动连接。</p>',
+    '结束远控并继续',()=>{
+      route('client');
+      state.phase='connect';
+      state.enabled=false;
+      state.sources=[];
+      el('records').replaceChildren();
+      record('远控已结束，等待用户另行连接文件窗口','Idle');
+      render();
+    },'保留远控',true);
+}
+function handleAction(action,id) {
+  const s=state;
+  switch (action) {
+    case 'role': if(id!==s.role||s.key) switchDemo(id);break;
+    case 'reset': switchDemo(s.role,s.key);break;
+    case 'scenarios': openScenarios();break;
+    case 'scenario': switchDemo(scenarios[id].role,id);break;
+    case 'exit-scenario': switchDemo(s.role);break;
+    case 'fallback': fallback();break;
+    case 'reconnect': reconnect();break;
+    case 'decide': decideReview(id);break;
+    case 'withdraw':
+      clearInterval(countdown);s.review=null;
+      record('已撤回对端授权请求','OptionMessage.enable_file_transfer = No');
+      notice('已撤回请求，文件复制粘贴仍关闭。');break;
+    case 'deny-local':
+      el('popup').close();
+      record('本机未授权，未向对端申请');
+      notice('未获得本机读取权限，仍可继续远控。','warn');break;
+    case 'verify': verifyDirectory();break;
+    case 'missing':
+      el('popup').close();
+      s.unconfirmed=s.clip=s.selected=null;
+      record('演示机主在会话外确认未收到，未自动重发');
+      notice('机主确认未收到。请重新选择文件发送，仍需机主审批。');break;
+    case 'free':
+      s.fault='';
+      record('模拟可用空间恢复，尚未重新下载');
+      notice('本机现有 9.6 GiB 可用空间，可重新下载。','','retry');break;
+    case 'retry': {
+      const job=s.retry;
+      if (job&&job.connection===s.connection&&remoteFiles().includes(job.f)&&(!job.viaPaste||s.enabled)) {
+        transfer(job.direction,job.f,job.viaPaste);
+      } else notice('文件或权限已变化，请重新选择。','warn');
+      break;
+    }
+    case 'tab': activate(id); render(); break;
+    case 'toggle': toggleCopy();break;
+    case 'select': selectRow(id); break;
+    case 'copy': copyFile(pickRow(id));break;
+    case 'paste': pasteFile(id);break;
+    case 'keep': keepCopy();break;
+    case 'expire': expireCopy(s.clip);break;
+    case 'clear': clearCopy('已清除本次复制。');break;
+    case 'end': if (s.phase==='pending') decideReview('deny');else end();break;
+    case 'accept': decideReview('allow');break;
+    case 'disconnect':
+      modal(s.desktop?'断开远控桌面？':'断开文件互传？','<p>'+(s.job?'当前传输会取消。':'本次文件授权将失效。')+
+        (s.inbox.length?'收件箱中待另存的文件可在退出应用前继续处理。':'')+'</p>','断开',end,'返回',true);
+      break;
+    case 'pick':
+      modal('选择一个本机文件','<p>模拟系统文件选择器</p><div class="options">'+
+        pool.map((f,i)=>s.sources.includes(f)?'':button('choose',escapeText(f.name)+' · '+f.size,i,'')).join('')+'</div>',
+        '',null);
+      break;
+    case 'choose':
+      el('popup').close();
+      s.sources.push(pool[id]);
+      notice(s.host?'已加入供下载清单，请对方刷新目录。':'已添加文件，点击「发送」确认目标。');
+      break;
+    case 'remove': s.sources.splice(id,1); notice('已撤下，对方不能再下载此文件。');break;
+    case 'refresh': case 'open': case 'up':
+      if (action==='refresh'&&s.unconfirmed&&!s.ohPeer&&s.inside===s.unconfirmed.inside) return verifyDirectory();
+      if (action!=='refresh') s.inside=action==='open';
+      s.retry=null;
+      activate('remote');
+      if (s.selected?.side==='remote') s.selected=null;
+      if (s.clip?.side==='remote'&&!s.desktop) clearCopy('目录已变化，请重新复制远端文件。');
+      else if (action==='refresh') notice('已刷新远端目录。');
+      else if (s.recovery==='space'||s.recovery==='retry') notice('');
+      else render();
+      break;
+    case 'send': confirmSend(s.sources[id]);break;
+    case 'get': {
+      const f=remoteFiles()[id];
+      modal('下载到本机收件箱？',row(f)+'<p>接收后请另存到本机。退出应用时将清理未保存的收件。</p>',
+        '下载',()=>transfer('下载',f));
+      break;
+    }
+    case 'request': requestUpload();break;
+    case 'refuse':
+      clearInterval(countdown);
+      el('popup').close();
+      record('机主已拒绝接收，未写入文件','FileResponse.error');
+      notice('已拒绝接收 · '+sample.name+'。连接仍可使用。');
+      break;
+    case 'save': openSave(id);break;
+    case 'saveAgain': openSave(s.inbox.indexOf(s.failedSave));break;
+    case 'discard':
+      modal('丢弃收件？',row(s.inbox[id])+'<p>此操作只清理收件箱中的这一份文件。</p>','丢弃',()=>{
+        if (s.inbox[id]===s.failedSave) s.failedSave=null;
+        s.inbox.splice(id,1);notice('已丢弃收件。');
+      },'返回',true);
+      break;
+    case 'cancel': cancelTransfer();break;
+    case 'dismiss': el('popup').close();break;
+    case 'confirm': if (onConfirm()!==false) el('popup').close();break;
+  }
+}
+document.addEventListener('click',event=>{
+  const b=event.target.closest('button[data-action]');
+  if (b&&!b.disabled) handleAction(b.dataset.action,b.dataset.id);
+  else if (!b) {
+    const pane=event.target.closest('[data-side]');
+    if (pane) activate(pane.dataset.side);
+  }
+});
+document.addEventListener('focusin',event=>{
+  const pane=event.target.closest('[data-side]');
+  if (pane) activate(pane.dataset.side);
+});
+document.addEventListener('keydown',event=>{
+  const s=state;
+  if (el('popup').open||s.phase!=='ready'||s.host||!s.enabled||event.isComposing||
+      event.target.closest('input,textarea,[contenteditable="true"]')||window.getSelection()?.toString()) return;
+  if (event.key==='Escape'&&s.clip&&!s.job) {
+    event.preventDefault();clearCopy('已取消复制。');return;
+  }
+  if (!(event.ctrlKey||event.metaKey)||event.altKey||event.shiftKey) return;
+  if (event.target!==document.body && !event.target.closest('[data-side], .mobile-tabs, .task')) return;
+  const key=event.key.toLowerCase();
+  if (key!=='c'&&key!=='v') return;
+  const ref=event.target.closest('[data-action="select"],[data-action="copy"]')?.dataset.id;
+  const selected=ref?pickRow(ref):s.selected?.side===s.target?s.selected:null;
+  if ((key==='c'&&!selected)||(key==='v'&&!s.clip&&!s.job)) return;
+  event.preventDefault();
+  if (event.repeat||s.job) return;
+  if (key==='c') copyFile(selected);
+  else pasteFile(s.target);
+});
+el('popup').addEventListener('cancel',event=>{
+  const negative=el('popup').querySelector('[data-action="refuse"],[data-action="deny-local"]');
+  if (negative) {
+    event.preventDefault();
+    handleAction(negative.dataset.action);
+  }
+});
+window.addEventListener('hashchange',()=>reset(...scene()));
+reset(...scene());
+</script>
+</body>
+</html>

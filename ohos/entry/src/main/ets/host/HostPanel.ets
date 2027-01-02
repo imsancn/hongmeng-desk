@@ -3,9 +3,14 @@ import { tr } from '../shared/Language'
 import { common } from '@kit.AbilityKit'
 import { CLIP, hasGrant, savedTarget, saveTarget } from '../shared/HostPermissions'
 import { ClipboardSync, SyncMode, clipboardInForeground, writeLocalText } from '../shared/ClipboardSync'
-import { host as native, HostStatus } from 'libentry.so'
+import { host as native, controller, HostStatus } from 'libentry.so'
+import { makeInvite } from '../shared/InviteCard'
+import { InvitePicker } from './InvitePicker'
+import { sendToPeer, TrustedPeer } from './TrustedDevices'
 import { AddressBook, Contact, normalizeId, LinkMode as Method, METHODS, OpenRequest, ServerProfile } from '../shared/DeskStore'
-import { ENCODERS, Field, Phase, PHASES, reason, timeLeft } from './HostModel'
+import { ENCODERS, Field, Phase, PHASES, reason } from './HostModel'
+import { timeLeft } from '../shared/TimeLeft'
+import { InviteKey } from '../shared/InviteKey'
 import { CUSTOM_DURATION, DURATION_NAMES, DURATION_UNITS, durationLimit, durationMinutes,
   STANDBY_ENCODERS, formatAccessCode, screenActive,
   historyLine, lastIssue, stageTitle } from './Unattended'
@@ -37,6 +42,8 @@ export struct HostPanel {
   @State private password: string = ''
   @State private deviceId: string = ''
   @State private publicKey: string = ''
+  @State private recipient: TrustedPeer = new TrustedPeer()
+  @State private sendingCard: boolean = false
   @State private peer: string = ''
   @State private peerId: string = ''
   @State private tip: string = ''
@@ -332,6 +339,8 @@ export struct HostPanel {
     this.password = ''
     this.deviceId = ''
     this.publicKey = ''
+    this.recipient = new TrustedPeer()
+    this.sendingCard = false
     this.sync.stop()
     this.clipboardAfterScreen = false
     this.peer = ''
@@ -355,6 +364,8 @@ export struct HostPanel {
 
   private replaceInvite(): void {
     if (native.rotate()) {
+      this.generation++
+      this.sendingCard = false
       this.password = native.text(Field.Password)
       this.notify(tr('已更换连接码，旧码已失效。'))
     } else { this.notify(tr('无法更换连接码，请检查连接状态。'), true) }
@@ -495,10 +506,45 @@ export struct HostPanel {
 
   private setMode(index: number): void {
     if (this.state.phase !== Phase.Idle) { return }
+    this.recipient = new TrustedPeer()
     this.method = index
     this.confirmedLan = false
     this.editingServer = index === Method.Relay && !this.profile.hbbs
     this.notify('')
+  }
+
+  private inviteCard(): string {
+    if (this.unattended || this.method !== Method.Pinned || !clipboardInForeground()) { return '' }
+    const status = native.status()
+    if (status.unattended !== 0 || status.phase !== Phase.Waiting) { return '' }
+    return makeInvite(this.address(), this.deviceId, this.publicKey, status.remaining, Date.now(),
+      (key: string) => controller.validateKey(key))
+  }
+
+  private copyInviteCard(): void {
+    const card = this.inviteCard()
+    if (!card) { this.notify(tr('请检查私网地址和邀请剩余时间。'), true); return }
+    this.copy(card)
+  }
+
+  private async sendInviteCard(): Promise<void> {
+    if (this.sendingCard) { return }
+    if (!this.inviteCard()) { this.notify(tr('请检查私网地址和邀请剩余时间。'), true); return }
+    const epoch = this.generation
+    this.sendingCard = true
+    try {
+      const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext
+      const sent = await sendToPeer(ctx, this.recipient, () => epoch === this.generation ? this.inviteCard() : '')
+      if (epoch !== this.generation || this.state.phase !== Phase.Waiting) { return }
+      if (sent) { this.notify(tr('已请求在对方设备打开邀请卡。请单独告知连接码。')) }
+      else { this.notify(tr('设备或邀请已不可用，请检查权限和组网，或复制邀请卡。'), true) }
+    } catch {
+      if (epoch === this.generation && this.state.phase === Phase.Waiting) {
+        this.notify(tr('无法跨设备打开开鸿无界，请确认对方已安装，或复制邀请卡。'), true)
+      }
+    } finally {
+      if (epoch === this.generation) { this.sendingCard = false }
+    }
   }
 
   private inviteInfo(): string {
@@ -554,6 +600,8 @@ export struct HostPanel {
     if (this.editingAddress) { this.AddressFields() }
     if (this.method === Method.Lan) {
       LanConfirmation({ accepted: $confirmedLan })
+    } else if (!this.unattended) {
+      InvitePicker({ selected: $recipient })
     } else {
       PanelNote({ text: tr('对方需使用本机地址、设备 ID 和设备公钥连接。') })
     }
@@ -838,6 +886,26 @@ export struct HostPanel {
   }
 
   @Builder
+  ShareInviteCard() {
+    Column({ space: 8 }) {
+      if (this.recipient.networkId) {
+        Row({ space: 8 }) {
+          Text(this.recipient.label).layoutWeight(1).fontSize(15).fontColor(INK)
+            .wordBreak(WordBreak.BREAK_ALL)
+          DeskButton({ label: this.sendingCard ? tr('发送中…') : tr('发送邀请卡'), variant: ButtonVariant.Primary,
+            ready: !this.sendingCard && this.state.remaining >= 2, onPress: () => { this.sendInviteCard() } })
+        }.width('100%')
+      }
+      PanelNote({ text: tr('邀请卡不含连接码。请另行告知对方，并核对设备公钥。') })
+      Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+        DeskButton({ label: tr('复制邀请卡'), variant: this.recipient.networkId ? ButtonVariant.Secondary : ButtonVariant.Primary,
+          ready: this.state.remaining >= 2, onPress: () => { this.copyInviteCard() } })
+        TextAction({ label: tr('复制连接信息和连接码'), color: BODY, onPress: () => { this.copy(this.inviteInfo()) } })
+      }.width('100%')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
   Invitation() {
     Column({ space: 14 }) {
       if (this.state.phase === Phase.Registering) {
@@ -858,7 +926,7 @@ export struct HostPanel {
           }.width('100%')
           if (this.method === Method.Pinned) {
             DetailRow({ label: tr('设备 ID'), value: this.deviceId })
-            Text(this.publicKey).fontSize(14).wordBreak(WordBreak.BREAK_ALL).fontColor(BODY)
+            InviteKey({ publicKey: this.publicKey })
             TextAction({ label: tr('复制本机公钥'), onPress: () => { this.copy(this.publicKey) } })
           }
           Divider().color(LINE).margin({ top: 6, bottom: 6 })
@@ -873,7 +941,9 @@ export struct HostPanel {
             .fontColor(TEAL).fontFamily('monospace').letterSpacing(2).wordBreak(WordBreak.BREAK_ALL)
         }.width('100%').alignItems(HorizontalAlign.Start).padding(20).borderRadius(14).backgroundColor(BANNER_START)
         PanelNote({ text: tr('仅发给你信任的人。等待连接时，请保持本窗口在前台。') })
-        if (this.state.phase === Phase.Waiting) {
+        if (this.state.phase === Phase.Waiting && this.method === Method.Pinned) {
+          this.ShareInviteCard()
+        } else if (this.state.phase === Phase.Waiting) {
           MainAction({ label: tr('复制连接信息和连接码'), ready: this.password.length > 0,
             onPress: () => { this.copy(this.inviteInfo()) } })
         }

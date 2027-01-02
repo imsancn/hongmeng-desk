@@ -69,9 +69,10 @@ class SnapshotStore {
                 }
             }
             if (!slot) {
+                if (pool_.size() >= kMaxPoolSlots)
+                    return nullptr;
                 slot = std::make_shared<FrameSnapshot>();
-                if (pool_.size() < kMaxPoolSlots)
-                    pool_.push_back(slot);
+                pool_.push_back(slot);
             }
         }
         slot->width = width;

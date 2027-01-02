@@ -7,6 +7,7 @@
 #include "host.h"
 #include "idle_throttle.h"
 #include "input.h"
+#include "input_worker.h"
 #include "oh_h264_enc.h"
 #include "pixels.h"
 #include "rate_state.h"
@@ -267,6 +268,20 @@ class Desktop {
         const uint32_t epoch = hasTx ? tx.epoch : sendEpoch.load();
         const uint64_t authDrop = authGate.totalDropped();
         const auto pd = pathState.decision();
+
+        const auto pointer = input.takePointerPerf();
+        if (pointer.moves) {
+            char counts[112];
+            std::snprintf(counts, sizeof(counts), "\"moves\":%llu,\"merged\":%llu",
+                          static_cast<unsigned long long>(pointer.moves),
+                          static_cast<unsigned long long>(pointer.merged));
+            std::string hJson;
+            bool comma = false;
+            perf::appendHistField(hJson, comma, "move_queue_us", pointer.queueUs);
+            perf::appendHistField(hJson, comma, "move_apply_us", pointer.applyUs);
+            perf::emitWindow(runId, "host", "input", gen, epoch, segment, winIndex, tUs, dtUs,
+                             counts, "", hJson);
+        }
 
         const display_surface::CaptureCounters cap = gpu.takePerfSnapshot(true);
         {
@@ -806,8 +821,27 @@ class Desktop {
         return OH_AVScreenCapture_StartScreenCaptureWithSurface(cap, sink);
     }
 
+    void pumpInput() {
+        if (input.pump() <= 0 || !idleThrottle.enabled())
+            return;
+        const int64_t nowMs = steadyNowMs();
+        const auto prevTier = idleThrottle.currentTier(nowMs);
+        if (idleThrottle.onAuthorizedInput(nowMs, true, true) && prevTier != IdleTier::Active) {
+            gpu.notifyIdleWake();
+#if HMDESK_PERF_OBS
+            char extra[128];
+            std::snprintf(extra, sizeof(extra),
+                          "\"reason\":\"input\",\"prev_tier\":\"%s\",\"new_tier\":\"active\"",
+                          idleTierName(prevTier));
+            perf::emitEvent(runId, "host", "capture", captureGen.load(), sendEpoch.load(),
+                            "idle_wake", perf::nowUsSince(sessionOrigin), extra);
+#endif
+        }
+    }
+
     void monitor(bool h264, uint64_t runGen) {
         using namespace std::chrono_literals;
+        InputWorker inputWorker;
         Clock::time_point nextDisplay{}, firstFrameBy{};
         Clock::time_point nextPerf = Clock::now() + 1s;
         Clock::time_point lastPerfAt = Clock::now();
@@ -819,6 +853,8 @@ class Desktop {
         uint64_t prevVp8In = 0, prevVp8Out = 0, prevVp8Bytes = 0, prevVp8KeyOut = 0, prevVp8KeyBytes = 0,
                  prevVp8Err = 0, prevFb = 0, prevAuthDrop = 0;
         bool cursorShown = true;
+        Clock::time_point retryCursor{};
+        int lastCursorError = 0;
         RateState rate{};
         rate.resetForCapture();
         for (;;) {
@@ -857,10 +893,26 @@ class Desktop {
             }
             auto* cap = source.load();
             if (cap && started.load() && runGen == captureGen.load()) {
+                if ((status.phase == SHARING || status.unattended) && input.grant.load() != UNAUTHORIZED) {
+                    inputWorker.start([this] { pumpInput(); }, [this] { input.revoke(); });
+                    if (!inputWorker.active())
+                        pumpInput();
+                }
                 const bool wantCursor = hm_show_cursor();
-                if (wantCursor != cursorShown) {
-                    OH_AVScreenCapture_ShowCursor(cap, wantCursor);
-                    cursorShown = wantCursor;
+                if (wantCursor != cursorShown && now >= retryCursor) {
+                    const int rc = OH_AVScreenCapture_ShowCursor(cap, wantCursor);
+                    if (rc == AV_SCREEN_CAPTURE_ERR_OK) {
+                        cursorShown = wantCursor;
+                        lastCursorError = 0;
+                    } else {
+                        // Keep the last successful mode and retry a rejected change at a slow rate.
+                        retryCursor = rc == AV_SCREEN_CAPTURE_ERR_UNSUPPORT ? Clock::time_point::max()
+                                                                            : now + 500ms;
+                        if (lastCursorError != rc)
+                            OH_LOG_Print(LOG_APP, LOG_WARN, 0x3200, "HMDeskHost",
+                                         "capture_cursor_failed rc=%{public}d", rc);
+                        lastCursorError = rc;
+                    }
                 }
                 auto advanceEncoderEpochBarrier = [&](uint32_t nextEpoch) {
                     sendEpoch.store(nextEpoch);
@@ -1119,36 +1171,14 @@ class Desktop {
                         }
                     }
                 }
-                if (status.phase == SHARING || status.unattended) {
-                    const int applied = input.pump();
-                    if (applied > 0 && status.phase == SHARING && status.control != 0) {
-                        const int64_t nowMs = steadyNowMs();
-                        const auto prevTier = idleThrottle.currentTier(nowMs);
-                        if (idleThrottle.onAuthorizedInput(nowMs, true, true)) {
-                            gpu.notifyIdleWake();
-#if HMDESK_PERF_OBS
-                            if (prevTier != IdleTier::Active) {
-                                char extra[128];
-                                std::snprintf(extra, sizeof(extra),
-                                              "\"reason\":\"input\",\"prev_tier\":\"%s\",\"new_tier\":\"active\"",
-                                              idleTierName(prevTier));
-                                perf::emitEvent(runId, "host", "capture", runGen, sendEpoch.load(),
-                                                "idle_wake", perf::nowUsSince(sessionOrigin), extra);
-                            }
-#else
-                            (void)prevTier;
-#endif
-                        }
-                    }
-                }
             }
-            if (status.control) {
+            if (status.control && !inputWorker.active()) {
                 hm_wait_input(2);
             } else if (!started.load()) {
                 std::unique_lock<std::mutex> lock(stateMtx);
                 stateCv.wait_for(lock, 20ms, [this] { return started.load() || !source.load(); });
             } else {
-                std::this_thread::sleep_for(20ms);
+                std::this_thread::sleep_for(status.control ? 8ms : 20ms);
             }
         }
         rate.cancelPendingRetry();

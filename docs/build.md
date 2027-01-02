@@ -19,7 +19,8 @@ $env:JAVA_HOME = 'E:\app\Android\Android Studio\jbr'
 - 使用 Cargo 离线编译 Rust 静态库（`--no-default-features --features host,controller`）。
 - 使用 API 23 Clang 编译 `entry.cpp`、`host/host_napi.cpp`、`controller/controller_napi.cpp` 并链接单个 `libentry.so` 与统一的 `libvpx.a`（含 VP8 编码与解码）。
 - 在隔离目录 `.build\stage\app-<随机标识>` 中准备新的 Hvigor 工程并执行 ArkTS 编译与 SDK 打包，产物写入 `.build\artifacts\HMDesk-<版本号>-api23-x86_64-unsigned.hap`。
-- 调用 `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和三项声明权限 `ohos.permission.INTERNET`、`ohos.permission.READ_PASTEBOARD` 和 `ohos.permission.CUSTOM_SCREEN_RECORDING`，并确认编译产物含主控、被控、地址簿、值守和「关于」组件。
+- `Confirm-AppPackage` 校验单个 `EntryAbility`、单个 `libs/x86_64/libentry.so` 和四项声明权限 `ohos.permission.INTERNET`、`ohos.permission.READ_PASTEBOARD`、`ohos.permission.CUSTOM_SCREEN_RECORDING`、`ohos.permission.DISTRIBUTED_DATASYNC`。同时检查主控、被控、地址簿、值守、「关于」、邀请卡和显示时钟组件。
+- 分布式数据同步权限仅在主动选择可信设备时申请。未授权时可使用复制邀请卡。现有调试 ACL 不增加分布式特权。运行 [邀请、设备发现与显示测试](distributed-invite.md#自动化测试) 时使用和打包相同的 SDK。
 - 构建脚本在编译 ArkTS 前按北京时间生成 `yyyy-MM-dd` 格式的构建日期。Hvigor 将其写入 `BuildProfile.BUILD_DATE`，交付清单记录同一值 `buildDate`。直接用 Hvigor 构建时也按北京时间生成。打包和签名都会核对日期，重新签名或安装不会改变应用显示的日期。
 - 将版本、产物摘要与全部构建输入文件的 SHA-256 写入 `.build\app.json`（`format: 2`）。若构建期间源文件发生变化，脚本会列出文件并中止。此脚本不会运行测试、签名、安装或提交。
 
@@ -63,7 +64,7 @@ $profilePath = Read-Host '本机单设备调试 profile.json 的完整路径'
 | --- | --- | --- | --- |
 | `-CapturePath` | `AutoCpu` / `GlReadback` / `EncoderSurface` / `GpuBlit` | `AutoCpu` | 被控端采屏与读回/直通路径 |
 | `-GpuBlitSwapRb` | 开关 | 关 | 启用 `GpuBlit` 时交换 R/B 通道 |
-| `-RenderPath` | `PixelMap` / `DecoderSurface` | `PixelMap` | 主控端渲染路径（`DecoderSurface` 为 `XComponent` 直渲染） |
+| `-RenderPath` | `PixelMap` / `DecoderSurface` | `PixelMap` | 主控端首次运行的默认输出。用户在「设置 → 常规 → 远程画面输出」保存的偏好优先生效。测试时在会话详情中确认实际路径 |
 | `-DecLowLatency` | 开关 | 关 | 开启解码器低延迟提示 |
 | `-QueueAgePolicy` | 开关 | 关 | 开启 Rust `queue-age-policy` 帧年龄策略特性 |
 | `-AdaptBitrate` | 开关 | 关 | 开启 5 档（2–12 Mbps）滞回式动态码率调整 |

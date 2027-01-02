@@ -16,6 +16,14 @@
         "name": "ohos.permission.INTERNET"
       },
       {
+        "name": "ohos.permission.DISTRIBUTED_DATASYNC",
+        "reason": "$string:distributed_reason",
+        "usedScene": {
+          "abilities": ["EntryAbility"],
+          "when": "inuse"
+        }
+      },
+      {
         "name": "ohos.permission.CUSTOM_SCREEN_RECORDING",
         "reason": "$string:screen_reason",
         "usedScene": {

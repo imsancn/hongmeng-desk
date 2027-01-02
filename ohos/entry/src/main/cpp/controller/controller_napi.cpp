@@ -23,6 +23,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> running{false};
+// Keep reference decoding alive while hidden, but skip Surface presentation,
+// copying buffer output, and expanding pixels into the snapshot pool.
+std::atomic<bool> previewVisible{true};
+std::atomic<bool> checkNextRefresh{false};
 std::atomic<int> decoderPref{0};
 // 0 = none, 1 = H.264 HW, 2 = H.264 SW, 3 = VP8 SW
 std::atomic<int> decoderKind{0};
@@ -81,6 +85,10 @@ bool perfHasPrevSubmit = false;
 Clock::time_point perfPrevSubmitAt{};
 
 void renderH264Frame(OhH264Decoder::DecodedFrame& f, uint64_t expectedGen, bool& layoutLogged, bool isHw) {
+    if (!previewVisible.load(std::memory_order_relaxed)) {
+        perfDecSkip.fetch_add(1);
+        return;
+    }
     const CtrlStatus st = ctrl_status();
     const int peerW = st.width;
     const int peerH = st.height;
@@ -88,7 +96,8 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, uint64_t expectedGen, bool&
     const int h = (peerH >= 64 && f.h > peerH && f.h <= peerH + 64) ? peerH : f.h;
     const int stride = f.stride >= f.w ? f.stride : (f.stride >= w ? f.stride : w);
     const int sliceH = f.sliceH >= f.h ? f.sliceH : (f.sliceH >= h ? f.sliceH : h);
-    if (w < 64 || h < 64 || w > 7680 || h > 4320) {
+    if (w < 64 || h < 64 || w > 7680 || h > 4320 || stride < 2 * ((w + 1) / 2) ||
+        (f.fmt != AV_PIXEL_FORMAT_YUVI420 && f.fmt != AV_PIXEL_FORMAT_NV12 && f.fmt != AV_PIXEL_FORMAT_NV21)) {
         decError = -602;
         return;
     }
@@ -100,7 +109,7 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, uint64_t expectedGen, bool&
         layoutLogged = true;
     }
     // Keep up to 1080p at full resolution; downsample 4K 2x for preview responsiveness.
-    const bool half = (w > 1920 || h > 1080);
+    const bool half = w >= 128 && h >= 128 && (w > 1920 || h > 1080);
     const int pw = half ? (w / 2) : w;
     const int ph = half ? (h / 2) : h;
     const size_t yOffset = static_cast<size_t>(stride) * sliceH;
@@ -108,12 +117,14 @@ void renderH264Frame(OhH264Decoder::DecodedFrame& f, uint64_t expectedGen, bool&
 
     auto slot = snapshotStore.acquireWritableSlot(w, h, pw, ph);
     if (!slot) {
-        decError = -602;
+        // All three slots are held by previous readers. Drop a presentation,
+        // not a reference picture, and report backpressure as a skip.
+        perfDecSkip.fetch_add(1);
         return;
     }
     if (f.fmt == AV_PIXEL_FORMAT_YUVI420) {
         const int us = stride / 2;
-        const size_t uSize = static_cast<size_t>(us) * ((sliceH + 1) / 2);
+        const size_t uSize = static_cast<size_t>(us) * ((static_cast<size_t>(sliceH) + 1) / 2);
         const size_t needed = yOffset + uSize + static_cast<size_t>(us) * chromaH;
         if (f.data.size() < needed) {
             decError = -603;
@@ -161,7 +172,7 @@ void decodeLoop() {
         decError = -501;
     }
 
-    OhH264Decoder h264Dec;
+    OhH264Decoder h264Dec(previewVisible, perfDecSkip);
     bool h264Opened = false;
     bool h264PreferHw = (decoderPref.load() == 0);
     bool h264FallbackDone = !h264PreferHw;
@@ -341,6 +352,7 @@ void decodeLoop() {
 #endif
     };
 
+    auto lastPacket = Clock::now();
     while (running.load()) {
         const auto loopNow = Clock::now();
         if (loopNow >= nextPerf) {
@@ -369,6 +381,8 @@ void decodeLoop() {
         int32_t pktKey = 0;
         const int n = ctrl_pop_video(packet.data(), packet.size(), &pktCodec, &pktKey);
         if (n > 0) {
+            lastPacket = loopNow;
+            const bool afterRefresh = checkNextRefresh.exchange(false);
             if (pktCodec == 8) {
                 if (renderPathState.requested() == hm_ctrl::kRenderPathDecoderSurface) {
                     renderPathState.fallbackToPixelMap(hm_ctrl::RenderFallbackReason::Vp8Forced);
@@ -396,16 +410,16 @@ void decodeLoop() {
                         perfVp8Decoded.fetch_add(1);
                         decError = 0;
                         decoderKind = 3;
-                        if (ctrl_pending_video() > 0) {
+                        if (!previewVisible.load(std::memory_order_relaxed) || ctrl_pending_video() > 0) {
                             perfDecSkip.fetch_add(1);
                             continue;
                         }
-                        const bool half = (w > 1920 || h > 1080);
+                        const bool half = w >= 128 && h >= 128 && (w > 1920 || h > 1080);
                         const int pw = half ? (w / 2) : w;
                         const int ph = half ? (h / 2) : h;
                         auto slot = snapshotStore.acquireWritableSlot(w, h, pw, ph);
                         if (!slot) {
-                            decError = -502;
+                            perfDecSkip.fetch_add(1);
                             continue;
                         }
                         if (half) {
@@ -502,7 +516,8 @@ void decodeLoop() {
                     }
                 }
                 if (h264Opened) {
-                    if (!h264Dec.push(packet.data(), static_cast<size_t>(n), pktKey != 0, h264PtsUs)) {
+                    if (!h264Dec.push(packet.data(), static_cast<size_t>(n), pktKey != 0, h264PtsUs,
+                                      afterRefresh)) {
                         decError = h264Dec.lastError();
                     }
                     h264PtsUs += 16667;
@@ -516,7 +531,7 @@ void decodeLoop() {
         if (h264Opened) {
             if (!h264SurfaceModeOpen) {
                 OhH264Decoder::DecodedFrame f;
-                const int waitMs = (n == 0 && h264Dec.hasInFlight()) ? 2 : 0;
+                const int waitMs = (n == 0 && previewVisible.load() && h264Dec.hasInFlight()) ? 2 : 0;
                 if (h264Dec.pop(f, waitMs)) {
                     OhH264Decoder::DecodedFrame newer;
                     int skipped = 0;
@@ -554,7 +569,11 @@ void decodeLoop() {
             if (h264Opened) {
                 syncCounters();
             }
-            if (!h264FallbackDone && h264Dec.needsSwFallback()) {
+            const auto recovery = h264Dec.recoveryAction(renderPathPref.load() == hm_ctrl::kRenderPathDecoderSurface);
+            if (recovery == hm_ctrl::StartupAction::RequestKey) {
+                ctrl_refresh();
+            }
+            if (!h264FallbackDone && recovery == hm_ctrl::StartupAction::UseSoftware) {
                 const int w = h264Dec.configuredW();
                 const int h = h264Dec.configuredH();
                 const bool wasSurface = h264SurfaceModeOpen;
@@ -621,7 +640,9 @@ void decodeLoop() {
             }
         }
         if (n == 0 && !renderedAny) {
-            ctrl_wait_video((h264Opened && h264Dec.hasInFlight()) ? 1 : 12);
+            const bool pending = h264Opened && !h264SurfaceModeOpen && h264Dec.hasInFlight();
+            const auto quietMs = std::chrono::duration_cast<std::chrono::milliseconds>(loopNow - lastPacket).count();
+            ctrl_wait_video(hm_ctrl::videoWaitMs(previewVisible.load(), pending, quietMs));
         }
     }
 
@@ -640,6 +661,8 @@ void decodeLoop() {
 }
 
 void resetStats() {
+    previewVisible = true;
+    checkNextRefresh = false;
     decoderKind = 0;
     decodedFrames = 0;
     decOverwrittenFrames = 0;
@@ -938,6 +961,24 @@ napi_value ReadFrameSnapshot(napi_env env, napi_callback_info info) {
     return obj;
 }
 
+napi_value SetPreviewVisible(napi_env env, napi_callback_info info) {
+    size_t argc = 1;
+    napi_value arg = nullptr;
+    bool visible = false;
+    if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) == napi_ok && argc == 1 &&
+        napi_get_value_bool(env, arg, &visible) == napi_ok) {
+        const bool wasVisible = previewVisible.exchange(visible);
+        if (!visible) {
+            checkNextRefresh = false;
+        } else if (!wasVisible && running.load()) {
+            // A still desktop may never send another frame on its own.
+            checkNextRefresh = true;
+            ctrl_refresh();
+        }
+    }
+    return nil(env);
+}
+
 napi_value ReportUiSubmit(napi_env env, napi_callback_info info) {
     size_t argc = 1;
     napi_value args[1]{};
@@ -1039,6 +1080,8 @@ napi_value SetRenderPath(napi_env env, napi_callback_info info) {
 }
 
 napi_value Refresh(napi_env env, napi_callback_info) {
+    if (running.load() && previewVisible.load())
+        checkNextRefresh = true;
     ctrl_refresh();
     return nil(env);
 }
@@ -1129,6 +1172,7 @@ bool hm::bindController(napi_env env, napi_value exports) {
         {"text", nullptr, Text, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readFrame", nullptr, ReadFrame, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"readFrameSnapshot", nullptr, ReadFrameSnapshot, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"setPreviewVisible", nullptr, SetPreviewVisible, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"reportUiSubmit", nullptr, ReportUiSubmit, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"setRenderSurface", nullptr, SetRenderSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"clearRenderSurface", nullptr, ClearRenderSurface, nullptr, nullptr, nullptr, napi_default, nullptr},

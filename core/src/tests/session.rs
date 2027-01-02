@@ -341,6 +341,75 @@ fn host_auth_snapshot_v1_reports_policy_and_epoch_accurately() {
 }
 
 #[test]
+fn host_delivers_moves_immediately_and_only_coalesces_a_backlog() {
+    let sample = |x| m::MouseEvent {
+        x,
+        y: 25,
+        ..Default::default()
+    };
+    let mut input = Input::default();
+    input.set_enabled(true);
+    for x in 0..250 {
+        input.mouse(sample(x), 1920, 1080);
+        let item = input.pop_timed().unwrap();
+        assert_eq!((item.event.x, item.merged), (x, 0));
+    }
+    // A slow platform call can span many reports. No further packet is required
+    // to deliver the final position and its latency must refer to the new sample.
+    for x in 250..1250 {
+        input.mouse(sample(x), 1920, 1080);
+    }
+    let before_last = Instant::now();
+    input.mouse(sample(1250), 1920, 1080);
+    let tail = input.pop_timed().unwrap();
+    assert_eq!((tail.event.x, tail.merged), (1250, 1000));
+    assert!(tail.arrived >= before_last);
+    assert!(!input.overflow);
+    assert!(input.is_empty());
+}
+
+#[test]
+fn host_flushes_move_before_drag_wheel_key_and_clears_it_on_revoke() {
+    let mut input = Input::default();
+    let mouse = |mask, x, y| m::MouseEvent {
+        mask,
+        x,
+        y,
+        ..Default::default()
+    };
+    input.set_enabled(true);
+    for (mask, kind, buttons) in [(9, 2, 0), (3, 4, 1), (10, 3, 1)] {
+        input.mouse(mouse(0, 30, 10), 640, 360);
+        input.mouse(mouse(0, 40, 10), 640, 360);
+        input.mouse(mouse(mask, 0, i32::from(mask == 3)), 640, 360);
+        input.mouse(mouse(0, 50, 10), 640, 360);
+        let latest = input.pop().unwrap();
+        assert_eq!((latest.kind, latest.x, latest.code), (1, 40, buttons));
+        let edge = input.pop().unwrap();
+        assert_eq!(edge.kind, kind);
+        if kind != 4 {
+            assert_eq!(edge.x, 40);
+        }
+        assert_eq!(input.pop().unwrap().x, 50);
+    }
+    input.mouse(mouse(0, 60, 10), 640, 360);
+    let mut key = m::KeyEvent::new();
+    key.down = true;
+    key.set_control_key(m::ControlKey::Shift);
+    input.key(key);
+    input.mouse(mouse(0, 70, 10), 640, 360);
+    assert_eq!(input.pop().unwrap().x, 60);
+    assert_eq!(input.pop().unwrap().kind, 5);
+    assert_eq!(input.pop().unwrap().x, 70);
+    input.mouse(mouse(0, 80, 10), 640, 360);
+    input.set_enabled(false);
+    input.set_enabled(true);
+    assert!(input.is_empty());
+    input.mouse(mouse(0, 90, 10), 640, 360);
+    assert_eq!(input.pop().unwrap().x, 90);
+}
+
+#[test]
 fn input_is_opt_in_bounded_and_can_release_an_outside_drag() {
     let mut input = Input::default();
     let mouse = |mask, x, y| m::MouseEvent {
@@ -424,6 +493,68 @@ fn wait_until(condition: impl Fn() -> bool) {
     }
 }
 
+fn expect_cursor_update(client: &mut Channel, embedded: bool) {
+    let Body::PeerInfo(info) = next(client) else {
+        panic!("expected a display update without decoder reset or re-login")
+    };
+    assert_eq!(info.displays.len(), 1);
+    let display = &info.displays[0];
+    assert_eq!((display.width, display.height), (640, 360));
+    assert_eq!(display.cursor_embedded, embedded);
+    if !embedded {
+        let Body::CursorData(shape) = next(client) else {
+            panic!("the grant must supply a shape for the native desktop cursor")
+        };
+        assert_eq!(shape, crate::input::desktop_cursor());
+    }
+}
+
+#[test]
+fn desktop_cursor_has_a_visible_hotspot_and_decodes_to_exact_rgba() {
+    use std::io::Read;
+    let shape = crate::input::desktop_cursor();
+    assert!((1..(1 << 53)).contains(&shape.id));
+    assert_eq!(
+        (shape.width, shape.height, shape.hotx, shape.hoty),
+        (32, 32, 2, 2)
+    );
+    assert!(shape.colors.len() < 1024);
+    let mut rgba = Vec::new();
+    ruzstd::decoding::StreamingDecoder::new(shape.colors.as_ref())
+        .unwrap()
+        .read_to_end(&mut rgba)
+        .unwrap();
+    assert_eq!(rgba.len(), 32 * 32 * 4);
+    let pixel = |x: usize, y: usize| &rgba[(y * 32 + x) * 4..][..4];
+    assert_eq!(pixel(0, 0), [0, 0, 0, 0]);
+    assert_eq!(pixel(2, 2), [17, 17, 17, 255]);
+    assert_eq!(pixel(4, 8), [255, 255, 255, 255]);
+}
+
+#[test]
+fn input_worker_handles_arrival_before_wait_and_stops_on_disconnect() {
+    let h = Arc::new(host(false));
+    {
+        let mut s = h.lock();
+        s.input.set_enabled(true);
+        s.input.mouse(m::MouseEvent::new(), 640, 360);
+    }
+    // There was no notification, so only a predicate check can find this event.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = Arc::clone(&h);
+    let handle = thread::spawn(move || {
+        assert!(worker.wait_input(Duration::from_secs(10)));
+        assert!(worker.lock().input.pop().is_some());
+        tx.send(()).unwrap();
+        assert!(!worker.wait_input(Duration::from_secs(10)));
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    h.finish(Failure::None);
+    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.join().unwrap();
+}
+
 #[test]
 fn encrypted_session_needs_local_approval_and_stops_on_peer_close() {
     let h = Arc::new(host(true));
@@ -485,7 +616,7 @@ fn encrypted_session_needs_local_approval_and_stops_on_peer_close() {
     let Body::LoginResponse(accepted) = next(&mut client) else {
         panic!("missing peer details")
     };
-    assert!(accepted.has_peer_info());
+    assert!(accepted.peer_info().displays[0].cursor_embedded);
     loop {
         match next(&mut client) {
             Body::Misc(misc) => assert!(!misc.permission_info().enabled),
@@ -497,8 +628,47 @@ fn encrypted_session_needs_local_approval_and_stops_on_peer_close() {
         }
     }
     wait_until(|| h.lock().sent == 1);
-    assert!(h.lock().set_clipboard(true));
     assert!(h.lock().set_input(true));
+    h.tx_cv.notify_one();
+    let Body::Misc(grant) = next(&mut client) else {
+        panic!("expected input grant")
+    };
+    assert!(grant.permission_info().enabled);
+    // Even without a capture callback or another video frame, the grant must
+    // immediately switch Windows to its local pointer.
+    assert!(!h.show_cursor());
+    expect_cursor_update(&mut client, false);
+    for show in [true, false] {
+        let mut options = m::Misc::new();
+        options.set_option(m::OptionMessage {
+            show_remote_cursor: if show {
+                m::option_message::BoolOption::Yes
+            } else {
+                m::option_message::BoolOption::No
+            }
+            .into(),
+            ..Default::default()
+        });
+        client.write(Body::Misc(options)).unwrap();
+        wait_until(|| h.show_cursor() == show);
+        if show {
+            // The optional remote cursor must not disable local feedback.
+            for allow in [false, true] {
+                assert!(h.lock().set_input(allow));
+                h.tx_cv.notify_one();
+                assert!(
+                    matches!(next(&mut client), Body::Misc(m) if m.permission_info().enabled == allow)
+                );
+                expect_cursor_update(&mut client, !allow);
+                assert!(h.show_cursor());
+            }
+        }
+    }
+    // All cursor transitions must work without another frame, even on a static desktop.
+    assert_eq!(h.lock().sent, 1);
+    assert!(h.lock().set_clipboard(true));
+    h.tx_cv.notify_one();
+    assert!(matches!(next(&mut client), Body::Misc(m) if m.permission_info().enabled));
     client
         .write(Body::Clipboard(m::Clipboard {
             content: Bytes::copy_from_slice("协助".as_bytes()),
@@ -519,6 +689,11 @@ fn encrypted_session_needs_local_approval_and_stops_on_peer_close() {
         let s = h.lock();
         assert!(!s.input.enabled && !s.clipboard && s.incoming.is_none());
     }
+    assert!(h.show_cursor());
+    for _ in 0..2 {
+        assert!(matches!(next(&mut client), Body::Misc(m) if !m.permission_info().enabled));
+    }
+    expect_cursor_update(&mut client, true);
     let mut close = m::Misc::new();
     close.set_close_reason("done".into());
     client.write(Body::Misc(close)).unwrap();

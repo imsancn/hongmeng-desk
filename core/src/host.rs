@@ -441,17 +441,22 @@ impl Host {
 
     pub fn show_cursor(&self) -> bool {
         let s = self.lock();
+        // This is the captured cursor. An explicit request may show the remote
+        // position in addition to the controller's responsive local pointer.
         !s.input.enabled || s.show_remote_cursor
     }
 
-    pub fn wait_input(&self, timeout: Duration) {
+    pub fn wait_input(&self, timeout: Duration) -> bool {
         let s = self.lock();
-        if !s.input.is_empty() || s.terminal() {
-            return;
-        }
-        let _ = self
+        let enabled = s.input.enabled;
+        // Check under the queue lock so an arrival between poll and wait is never lost.
+        let (s, _) = self
             .input_cv
-            .wait_timeout_while(s, timeout, |st| st.input.is_empty() && !st.terminal());
+            .wait_timeout_while(s, timeout, |s| {
+                !s.terminal() && s.input.enabled == enabled && s.input.is_empty()
+            })
+            .unwrap();
+        !s.terminal()
     }
 
     pub fn lock(&self) -> MutexGuard<'_, State> {

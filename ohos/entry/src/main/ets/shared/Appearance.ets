@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { common, ConfigurationConstant } from '@kit.AbilityKit'
 import { preferences } from '@kit.ArkData'
+import { controller } from 'libentry.so'
 import { BODY, INK, MUTED, PAPER, WASH, LINE, TEAL, iconTint } from './Colors'
 import { Font, Radius, Space } from './Theme'
 import { CLIP, SCREEN, hasGrant, managePermission, savedTarget, saveTarget, screenRestricted } from './HostPermissions'
 import { ChoiceBar, DeskButton, ButtonSize, ButtonVariant } from './UiParts'
 import { AboutPanel } from './AboutPanel'
+import { MonitorTransparencySlider, restoreMonitorSettings, saveMonitorSettings } from '../controller/MonitorSettings'
 import { tr } from './Language'
+
+enum GeneralChoice { Theme, Language, RenderPath }
 
 const modes: ConfigurationConstant.ColorMode[] = [
   ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET,
@@ -17,9 +21,14 @@ const modes: ConfigurationConstant.ColorMode[] = [
 export function restoreAppearance(context: common.UIAbilityContext): void {
   let language = 'zh'
   let theme = 0
+  // A build can default to either path. A saved user selection takes
+  // precedence only after the user explicitly changes this setting.
+  let renderPath = controller.status().requestedRenderPath
   try {
     const store = preferences.getPreferencesSync(context, { name: 'appearance' })
     if (store.getSync('language', 'zh') === 'en') { language = 'en' }
+    const output = store.getSync('render-path', renderPath)
+    if (output === 0 || output === 1) { renderPath = output }
     const mode = store.getSync('color-mode', modes[0]) as number
     const index = modes.indexOf(mode)
     if (index > 0) {
@@ -31,6 +40,8 @@ export function restoreAppearance(context: common.UIAbilityContext): void {
   }
   AppStorage.setOrCreate('language', language)
   AppStorage.setOrCreate('theme', theme)
+  AppStorage.setOrCreate('controllerRenderPath', renderPath)
+  restoreMonitorSettings(context)
 }
 
 @Component
@@ -93,6 +104,8 @@ struct ChoiceCard {
 export struct SettingsPanel {
   @StorageLink('language') private language: string = 'zh'
   @StorageLink('theme') private theme: number = 0
+  @StorageLink('controllerRenderPath') private renderPath: number = 0
+  @StorageLink('streamMonitorVisible') private showMonitor: boolean = true
   @State private tab: number = 0
   @State private tabLabels: string[] = []
   @State private saving: boolean = false
@@ -151,17 +164,20 @@ export struct SettingsPanel {
       tr('使用指南', this.language), tr('关于', this.language)]
   }
 
-  private async select(index: number, changeLanguage: boolean): Promise<void> {
+  private async select(index: number, choice: GeneralChoice): Promise<void> {
     if (this.saving) { return }
     this.saving = true
     this.message = ''
     try {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext
       const store = preferences.getPreferencesSync(context, { name: 'appearance' })
-      if (changeLanguage) {
+      if (choice === GeneralChoice.Language) {
         this.language = index === 1 ? 'en' : 'zh'
         this.updateTabLabels()
         store.putSync('language', this.language)
+      } else if (choice === GeneralChoice.RenderPath) {
+        this.renderPath = index === 1 ? 1 : 0
+        store.putSync('render-path', this.renderPath)
       } else {
         context.getApplicationContext().setColorMode(modes[index])
         this.theme = index
@@ -202,15 +218,48 @@ export struct SettingsPanel {
   }
 
   @Builder
+  MonitorCard() {
+    Column({ space: Space.S }) {
+      Row({ space: 14 }) {
+        Image($r('app.media.ic_nav_control')).width(23).height(23)
+          .colorFilter(iconTint(this.getUIContext(), TEAL)).accessibilityLevel('no')
+        Column({ space: 4 }) {
+          Text(tr('远程桌面监控', this.language)).fontSize(16).fontWeight(FontWeight.Medium).fontColor(INK)
+          Text(tr('在远程桌面右下角显示帧率、码率和网络延迟等信息。', this.language))
+            .fontSize(Font.Body).lineHeight(20).fontColor(MUTED)
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.showMonitor })
+          .id('monitor-visible').selectedColor(TEAL).accessibilityText(tr('远程桌面监控', this.language))
+          .onChange((visible: boolean) => {
+            if (this.showMonitor === visible) { return }
+            this.showMonitor = visible
+            saveMonitorSettings(this.getUIContext())
+          })
+      }.width('100%')
+      MonitorTransparencySlider()
+    }.width('100%').padding(Space.L).backgroundColor(PAPER)
+      .border({ width: 1, color: LINE }).borderRadius(Radius.L)
+  }
+
+  @Builder
   GeneralTab() {
     Column({ space: Space.M }) {
+      this.MonitorCard()
+      ChoiceCard({
+        icon: $r('app.media.ic_nav_control'),
+        title: tr('远程画面输出', this.language),
+        detail: tr('下次连接生效。直渲染可减少 H.264 画面复制，VP8 自动使用兼容模式。若画面异常，请切回兼容模式。', this.language),
+        labels: [tr('兼容模式', this.language), tr('优先直渲染', this.language)],
+        selected: this.renderPath,
+        onSelect: (index: number) => { this.select(index, GeneralChoice.RenderPath) }
+      })
       ChoiceCard({
         icon: $r('app.media.ic_diagnostics'),
         title: tr('软件主题', this.language),
         detail: tr('跟随系统、浅色或深色显示。', this.language),
         labels: [tr('跟随系统', this.language), tr('浅色', this.language), tr('深色', this.language)],
         selected: this.theme,
-        onSelect: (index: number) => { this.select(index, false) }
+        onSelect: (index: number) => { this.select(index, GeneralChoice.Theme) }
       })
       ChoiceCard({
         icon: $r('app.media.ic_contacts'),
@@ -218,7 +267,7 @@ export struct SettingsPanel {
         detail: tr('设置界面显示语言。', this.language),
         labels: ['简体中文', 'English'],
         selected: this.language === 'en' ? 1 : 0,
-        onSelect: (index: number) => { this.select(index, true) }
+        onSelect: (index: number) => { this.select(index, GeneralChoice.Language) }
       })
       if (this.message) { Text(this.message).fontSize(Font.Body).fontColor(BODY) }
     }.width('100%')
@@ -288,6 +337,11 @@ export struct SettingsPanel {
         icon: $r('app.media.ic_nav_share'),
         title: tr('共享本机', this.language),
         detail: tr('将一次性连接码发给对方，核实身份后再同意共享屏幕。', this.language)
+      })
+      SettingCard({
+        icon: $r('app.media.ic_device_bookmark'),
+        title: tr('跨设备邀请', this.language),
+        detail: tr('在「共享本机」选「公钥直连」，选择可信设备或复制邀请卡。主控核对公钥后填入，另行输入连接码。', this.language)
       })
       SettingCard({
         icon: $r('app.media.ic_unattended'),

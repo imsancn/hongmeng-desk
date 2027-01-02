@@ -106,7 +106,7 @@ pub(crate) fn verify_and_write_video<S: VideoFrameSink>(
         )
     };
     #[cfg(feature = "host")]
-    crate::ffi::notify_tx_written(frame_epoch, tx_ok, bytes);
+    crate::ffi::notify_tx_written(host, frame_epoch, tx_ok, bytes);
     #[cfg(not(feature = "host"))]
     let _ = (frame_epoch, tx_ok);
     Ok(still_sharing)
@@ -379,9 +379,8 @@ fn authenticate(host: &Host, ch: &mut Channel) -> Result<(), Failure> {
     }
 }
 
-fn peer_info(host: &Host, codec: Codec, cursor_embedded: bool) -> Body {
-    let mut login = m::LoginResponse::new();
-    login.set_peer_info(m::PeerInfo {
+fn peer_info(host: &Host, codec: Codec, cursor_embedded: bool) -> m::PeerInfo {
+    m::PeerInfo {
         username: "OHDesk".into(),
         hostname: "KaihongOS".into(),
         // Desktop RustDesk uses X11 keyboard codes for Linux peers.
@@ -403,8 +402,7 @@ fn peer_info(host: &Host, codec: Codec, cursor_embedded: bool) -> Body {
         })
         .into(),
         ..Default::default()
-    });
-    Body::LoginResponse(login)
+    }
 }
 
 fn permission(p: Permission, enabled: bool) -> Body {
@@ -462,7 +460,9 @@ fn receive(host: &Host, msg: Message) -> Result<bool, Failure> {
             }
             Some(Body::Misc(m)) if m.has_close_reason() => return Ok(false),
             Some(Body::Misc(m)) if m.has_option() => {
+                let was_enabled = s.input.enabled;
                 peer_options(&mut s, m.option());
+                notify_input = was_enabled != s.input.enabled;
                 notify_tx = true;
             }
             Some(Body::Misc(m))
@@ -471,12 +471,16 @@ fn receive(host: &Host, msg: Message) -> Result<bool, Failure> {
                 s.request_key()
             }
             Some(Body::MouseEvent(ev)) if live => {
+                // The single consumer drains until empty. Replacing a pending
+                // MOVE while the OS is busy doesn't need a second wakeup.
+                let was_empty = s.input.is_empty();
                 s.input.mouse(ev, host.width, host.height);
-                notify_input = true;
+                notify_input = was_empty && !s.input.is_empty();
             }
             Some(Body::KeyEvent(ev)) if live => {
+                let was_empty = s.input.is_empty();
                 s.input.key(ev);
-                notify_input = true;
+                notify_input = was_empty && !s.input.is_empty();
             }
             Some(Body::Clipboard(clip)) if live => receive_text(&mut s, clip),
             Some(Body::MultiClipboards(multi)) if live && s.clipboard => {
@@ -493,6 +497,7 @@ fn receive(host: &Host, msg: Message) -> Result<bool, Failure> {
         if s.input.overflow {
             s.revoke_input();
             notify_tx = true;
+            notify_input = true;
         }
     }
     if notify_tx {
@@ -542,14 +547,8 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
                                     || frame.is_some()
                                     || text.is_some()
                                 {
-                                    output = Some((
-                                        s.codec,
-                                        s.input.enabled,
-                                        s.clipboard,
-                                        !s.input.enabled || s.show_remote_cursor,
-                                        frame,
-                                        text,
-                                    ));
+                                    output =
+                                        Some((s.codec, s.input.enabled, s.clipboard, frame, text));
                                 }
                             }
                             if last_ping.elapsed() >= Duration::from_secs(5) {
@@ -586,11 +585,17 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
 
                     let mut frame_to_send = None;
                     let mut text_to_send = None;
-                    if let Some((codec, allow_input, allow_clip, cursor_embedded, frame, text)) =
-                        output
-                    {
+                    if let Some((codec, allow_input, allow_clip, frame, text)) = output {
+                        // RustDesk hides its local pointer when cursor_embedded is true.
+                        // On grant, let the controller draw it immediately, independently
+                        // of screen capture latency and the optional remote cursor overlay.
+                        let cursor_embedded = !allow_input;
+                        let sync_cursor = announced && control != allow_input;
+                        let send_shape = allow_input && !control;
                         if !announced {
-                            batch.push(peer_info(host, codec, cursor_embedded));
+                            let mut login = m::LoginResponse::new();
+                            login.set_peer_info(peer_info(host, codec, cursor_embedded));
+                            batch.push(Body::LoginResponse(login));
                             for p in [
                                 Permission::Keyboard,
                                 Permission::Clipboard,
@@ -612,6 +617,14 @@ fn session(host: &Host, ch: Channel) -> Result<(), Failure> {
                         if clipboard != allow_clip {
                             batch.push(permission(Permission::Clipboard, allow_clip));
                             clipboard = allow_clip;
+                        }
+                        if sync_cursor {
+                            // Same write as the permission change, even on a static desktop.
+                            // SwitchDisplay would also reset the running video decoder.
+                            batch.push(Body::PeerInfo(peer_info(host, codec, cursor_embedded)));
+                        }
+                        if send_shape {
+                            batch.push(Body::CursorData(crate::input::desktop_cursor()));
                         }
                         text_to_send = text;
                         frame_to_send = frame.map(|f| (codec, f));

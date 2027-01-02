@@ -7,6 +7,7 @@ import { AddressBookPanel } from '../shared/AddressBookPanel'
 import { selfInfo } from '../shared/AboutPanel'
 import { SettingsPanel } from '../shared/Appearance'
 import { writeLocalText } from '../shared/ClipboardSync'
+import { dismissInvite } from '../shared/InviteInbox'
 import { tr } from '../shared/Language'
 import { AddressBook, formatControllerId, OpenRequest, DeskPage } from '../shared/DeskStore'
 import { TEAL, SOFT, INK, BODY, MUTED, PAPER, WASH, LINE, BANNER_START, BANNER_END, iconTint } from '../shared/Colors'
@@ -19,6 +20,7 @@ import { ChoiceBar, TextAction } from '../shared/UiParts'
 struct Index {
   @State private page: DeskPage = DeskPage.Control
   @State private active: boolean = false
+  @StorageProp('pendingInvite') private pendingInvite: string = ''
   @StorageProp('language') private language: string = 'zh'
   @Provide layout: LayoutState = new LayoutState()
   @State private localIp: string = ''
@@ -80,6 +82,11 @@ struct Index {
     if (this.active || this.page === DeskPage.Control) { return false }
     this.open(this.page === DeskPage.Book || this.page === DeskPage.Settings ? this.previous : DeskPage.Control)
     return true
+  }
+
+  private sessionChanged(value: boolean): void {
+    this.active = value
+    if (value) { dismissInvite() }
   }
 
   private section(): DeskPage {
@@ -292,20 +299,27 @@ struct Index {
       Column() {
         if (!this.active) {
           if (this.layout.compact && this.page !== DeskPage.Share) { this.Topbar() }
+          if (this.pendingInvite && this.page !== DeskPage.Control) {
+            Row({ space: 8 }) {
+              Text(tr('收到公钥直连邀请卡')).layoutWeight(1).fontSize(Font.Body).fontColor(INK)
+              TextAction({ label: tr('忽略'), color: BODY, onPress: () => { dismissInvite() } })
+              TextAction({ label: tr('查看'), onPress: () => { this.open(DeskPage.Control) } })
+            }.width('100%').padding({ left: 16, right: 12 }).backgroundColor(SOFT)
+          }
           this.Subnavigation()
         }
         // Keep the role component mounted while the navigation is hidden.
         Column() {
           if (this.page === DeskPage.Control) {
-            ControllerPanel({ request: this.request, onSession: (value: boolean) => { this.active = value } }) {
+            ControllerPanel({ request: this.request, onSession: (value: boolean) => { this.sessionChanged(value) } }) {
               this.LocalDevice()
             }
           } else if (this.page === DeskPage.Share) {
-            HostPanel({ request: this.request, onSession: (value: boolean) => { this.active = value } })
+            HostPanel({ request: this.request, onSession: (value: boolean) => { this.sessionChanged(value) } })
           } else if (this.page === DeskPage.Standby) {
-            HostPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
+            HostPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.sessionChanged(value) } })
           } else if (this.page === DeskPage.Access) {
-            ControllerPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.active = value } })
+            ControllerPanel({ request: this.request, unattended: true, onSession: (value: boolean) => { this.sessionChanged(value) } })
           } else if (this.page === DeskPage.Settings) {
             SettingsPanel()
           } else {

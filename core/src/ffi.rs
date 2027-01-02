@@ -21,7 +21,6 @@ static ACTIVE: Mutex<Option<Arc<Host>>> = Mutex::new(None);
 
 pub type TxObserverFn = extern "C" fn(epoch: u32, tx_ok: u64, bytes: u64, ud: *mut c_void);
 
-#[derive(Clone, Copy)]
 struct TxObserver {
     cb: TxObserverFn,
     ud: usize,
@@ -29,15 +28,20 @@ struct TxObserver {
 
 static TX_OBSERVER: Mutex<Option<TxObserver>> = Mutex::new(None);
 
-pub(crate) fn notify_tx_written(epoch: u32, tx_ok: u64, bytes: u64) {
-    let obs = *TX_OBSERVER.lock().unwrap();
-    if let Some(obs) = obs {
+pub(crate) fn notify_tx_written(host: &Host, epoch: u32, tx_ok: u64, bytes: u64) {
+    // An old writer can finish after its invitation has closed. Only the active
+    // host owns the native observer. Unregister must also wait for an in-flight
+    // callback before its user data can be freed.
+    let slot = TX_OBSERVER.lock().unwrap();
+    let Some(obs) = slot.as_ref() else { return };
+    if current().is_some_and(|active| std::ptr::eq(active.as_ref(), host)) {
         (obs.cb)(epoch, tx_ok, bytes, obs.ud as *mut c_void);
     }
 }
 
 /// # Safety
 /// When `cb` is `Some`, `ud` must stay valid until `hm_set_tx_observer(None, null)` returns.
+/// The callback must not register or unregister an observer itself.
 #[no_mangle]
 pub unsafe extern "C" fn hm_set_tx_observer(cb: Option<TxObserverFn>, ud: *mut c_void) {
     let mut slot = TX_OBSERVER.lock().unwrap();
@@ -456,16 +460,26 @@ pub extern "C" fn hm_show_cursor() -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn hm_wait_input(timeout_ms: u32) {
-    if let Some(host) = current() {
-        host.wait_input(std::time::Duration::from_millis(timeout_ms.min(20) as u64));
-    }
+pub extern "C" fn hm_wait_input(timeout_ms: u32) -> bool {
+    current().is_some_and(|host| host.wait_input(Duration::from_millis(timeout_ms.min(20) as u64)))
 }
 
 /// # Safety
 /// Native provides an aligned writable event. A negative return means release held keys.
 #[no_mangle]
 pub unsafe extern "C" fn hm_poll(out: *mut Event) -> i32 {
+    unsafe { hm_poll_timed(out, std::ptr::null_mut(), std::ptr::null_mut()) }
+}
+
+/// # Safety
+/// As for hm_poll. Optional timing outputs must be writable when non-null.
+/// Queue age is local to the host, measured from the most recent sample.
+#[no_mangle]
+pub unsafe extern "C" fn hm_poll_timed(
+    out: *mut Event,
+    queue_us: *mut u64,
+    merged: *mut u32,
+) -> i32 {
     if out.is_null() {
         return -1;
     }
@@ -474,8 +488,14 @@ pub unsafe extern "C" fn hm_poll(out: *mut Event) -> i32 {
     if !s.input.enabled || s.phase != Phase::Sharing || s.remaining().is_zero() {
         return -1;
     }
-    if let Some(ev) = s.input.pop() {
-        out.write(ev);
+    if let Some(item) = s.input.pop_timed() {
+        out.write(item.event);
+        if !queue_us.is_null() {
+            queue_us.write(item.arrived.elapsed().as_micros() as u64);
+        }
+        if !merged.is_null() {
+            merged.write(item.merged);
+        }
         1
     } else {
         0

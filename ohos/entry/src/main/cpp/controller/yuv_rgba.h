@@ -2,6 +2,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#if defined(__SSE2__) && !defined(HMDESK_YUV_SCALAR)
+#include "yuv_sse2.h"
+#endif
 
 namespace yuv_rgba {
 inline uint8_t clamp8(int v) {
@@ -17,6 +20,9 @@ inline void i420ToRgba(const uint8_t* __restrict yPlane, int ys, const uint8_t* 
         const uint8_t* vr = vPlane + static_cast<size_t>(y / 2) * vs;
         uint8_t* dst = out + static_cast<size_t>(y) * w * 4;
         int x = 0;
+#if defined(__SSE2__) && !defined(HMDESK_YUV_SCALAR)
+        x = detail::i420Row<false>(yr, ur, vr, w, dst);
+#endif
         for (; x + 1 < w; x += 2) {
             const int d = static_cast<int>(ur[x / 2]) - 128;
             const int e = static_cast<int>(vr[x / 2]) - 128;
@@ -58,7 +64,11 @@ inline void i420ToRgbaHalf(const uint8_t* yPlane, int ys, const uint8_t* uPlane,
         const uint8_t* ur = uPlane + static_cast<size_t>(y) * us;
         const uint8_t* vr = vPlane + static_cast<size_t>(y) * vs;
         uint8_t* dst = out + static_cast<size_t>(y) * pw * 4;
-        for (int x = 0; x < pw; ++x) {
+        int x = 0;
+#if defined(__SSE2__) && !defined(HMDESK_YUV_SCALAR)
+        x = detail::i420Row<true>(yr, ur, vr, pw, dst);
+#endif
+        for (; x < pw; ++x) {
             const int c = static_cast<int>(yr[x * 2]) - 16;
             const int d = static_cast<int>(ur[x]) - 128;
             const int e = static_cast<int>(vr[x]) - 128;
@@ -79,6 +89,9 @@ inline void nv12ToRgba(const uint8_t* __restrict yPlane, int ys, const uint8_t* 
         const uint8_t* uvr = uvPlane + static_cast<size_t>(y / 2) * uvs;
         uint8_t* dst = out + static_cast<size_t>(y) * w * 4;
         int x = 0;
+#if defined(__SSE2__) && !defined(HMDESK_YUV_SCALAR)
+        x = detail::nvRow<false>(yr, uvr, w, dst, swapUv);
+#endif
         for (; x + 1 < w; x += 2) {
             const int d = static_cast<int>(uvr[swapUv ? (x + 1) : x]) - 128;
             const int e = static_cast<int>(uvr[swapUv ? x : (x + 1)]) - 128;
@@ -120,7 +133,11 @@ inline void nv12ToRgbaHalf(const uint8_t* yPlane, int ys, const uint8_t* uvPlane
         const uint8_t* yr = yPlane + static_cast<size_t>(y * 2) * ys;
         const uint8_t* uvr = uvPlane + static_cast<size_t>(y) * uvs;
         uint8_t* dst = out + static_cast<size_t>(y) * pw * 4;
-        for (int x = 0; x < pw; ++x) {
+        int x = 0;
+#if defined(__SSE2__) && !defined(HMDESK_YUV_SCALAR)
+        x = detail::nvRow<true>(yr, uvr, pw, dst, swapUv);
+#endif
+        for (; x < pw; ++x) {
             const int ui = x * 2;
             const int c = static_cast<int>(yr[x * 2]) - 16;
             const int d = static_cast<int>(uvr[swapUv ? (ui + 1) : ui]) - 128;

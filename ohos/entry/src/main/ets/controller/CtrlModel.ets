@@ -28,6 +28,20 @@ export const PHASES: string[] = [
   '连接失败'
 ]
 
+// Matches hm_ctrl::RenderFallbackReason in surface_renderer.h. A UI-side
+// timeout can also force compatibility mode without a native error code.
+export function renderReason(code: number): string {
+  switch (code) {
+    case 1: return tr('无法绑定显示窗口')
+    case 2: return tr('解码器无法直渲染')
+    case 3: return tr('直渲染中断')
+    case 4: return tr('显示窗口已断开')
+    case 5: return tr('VP8 使用兼容模式')
+    case 6: return tr('画面输出设置无效')
+    default: return tr('直渲染未就绪')
+  }
+}
+
 export function reason(code: number): string {
   const messages: string[] = [
     '会话已结束。',
